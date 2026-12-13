@@ -38,7 +38,7 @@ Responses are bounded by default. Use `testdesk_tests` filters (`limit`, `offset
 
 For discovery progress, include a string or integer `progressToken` in `_meta` (encoded in at most 256 bytes). TestDesk emits `notifications/progress` with the active provider detail and completed provider count. Clients can cancel pending `testdesk_discover` or `testdesk_wait` calls with `notifications/cancelled` referencing the request ID without interrupting other clients. Concurrent discovery requests for one project serialize while different projects run in parallel; up to 16 concurrent long requests are allowed per connection.
 
-`testdesk_discovery_status` reports the active or latest provider, phase, start timestamp, and `quietMillis` since the last complete stdout or stderr line (absent before any line arrives). Runner buffering means silence alone does not prove a stall.
+`testdesk_discovery_status` reports the active or latest provider, phase, start timestamp, and `quietMillis` since the last complete stdout or stderr line (absent before any line arrives). Completed discovery distinguishes `completed`, `empty`, `partial`, `failed`, and `cancelled`, with `testCount`, `providerFailures`, `succeededProviders`, and an actionable warning. Partial discovery keeps the successful provider tests and prior results for failed providers, so `count` can be non-zero while `warning` is populated. Runner buffering means silence alone does not prove a stall.
 
 When `testIds` are combined with filters (`providerIds`, `layers`, etc.), every requested test must satisfy all constraints; contradictory selections fail validation cleanly rather than running a subset. Provider-only runs queue discovered tests for providers with a populated catalog and one provider-wide item for enabled providers without discovered cases. Unknown or disabled provider IDs fail validation even in mixed lists.
 
@@ -50,8 +50,12 @@ Call `testdesk_projects` (`limit` up to 100, `offset`) to list registered projec
 
 All project-scoped tools also accept an optional `project` argument (unique display name or absolute root). Passing `project` scopes only that request and leaves the session default untouched. If two registered projects share a name, pass the absolute root.
 
+`testdesk_project_add` creates `testdesk.json` only when it is missing. A corrupt existing file is never overwritten by default; pass `replaceCorrupt: true` to preserve the original as `testdesk.json.corrupt-<timestamp>.bak` and regenerate it from detected providers. Inaccessible directories and permission failures are reported without writing. `testdesk_projects` reports `configurationState` (`valid`, `missing`, `corrupt`, `inaccessible`) for each registered root.
+
 For a workspace needing updated built-in detection, `testdesk_project_configure` detects built-in providers and merges them cleanly without replacing custom providers unless `replaceProviders: true` is passed. Configuration rejects updates while a run is queued or active in that project.
 
 ## Diagnostics and controls
 
 `testdesk_diagnostics` defaults to 32,768 bytes and enforces a 512,000-byte ceiling per call. `runId` must be a single local path component. `pause` holds future queue items without suspending running subprocesses; `stop` and `kill` share the manager cancellation path and cancel active plus queued runs cleanly.
+
+The scheduling boundary enforces pause: once `testdesk_control` acknowledges `pause`, no further queued item can transition to running. In-flight items finish (they are not suspended) and their status is reported. `testdesk_control` returns `paused`, the affected run's compact status, and its current item so agents can distinguish "no more dispatch" from "execution suspended". Repeated pause/resume calls are idempotent, and a paused queue can still be stopped. `testdesk_snapshot` includes the same `paused` flag.

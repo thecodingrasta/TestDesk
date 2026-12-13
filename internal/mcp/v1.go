@@ -23,7 +23,7 @@ func v1Tools() []map[string]any {
 		{"name": "testdesk_projects", "description": "List a bounded page of known projects and identify the active project.", "inputSchema": objectSchema(map[string]any{"limit": numberSchema(), "offset": numberSchema()})},
 		{"name": "testdesk_project_forget_missing", "description": "Explicitly remove one registered, missing project root from the registry. Never deletes project files.", "inputSchema": objectSchema(map[string]any{"projectRoot": stringSchema()})},
 		{"name": "testdesk_project_activate", "description": "Change the default MCP project by project name or stable absolute projectRoot. Explicit project arguments on other tools do not change this default.", "inputSchema": objectSchema(map[string]any{"project": stringSchema(), "projectRoot": stringSchema()})},
-		{"name": "testdesk_project_add", "description": "Add a project by absolute folder path. Creates testdesk.json only when absent; pass activate=false to retain the current project.", "inputSchema": objectSchema(map[string]any{"projectRoot": stringSchema(), "name": stringSchema(), "activate": boolSchema()})},
+		{"name": "testdesk_project_add", "description": "Add a project by absolute folder path. Creates testdesk.json only when absent; pass activate=false to retain the current project. Corrupt configuration is never replaced unless replaceCorrupt=true, which first writes a timestamped backup.", "inputSchema": objectSchema(map[string]any{"projectRoot": stringSchema(), "name": stringSchema(), "activate": boolSchema(), "replaceCorrupt": boolSchema()})},
 		{"name": "testdesk_project_configure", "description": "Detect built-in providers and persist them for an idle project. Existing providers are preserved unless replaceProviders=true.", "inputSchema": projectSchema(map[string]any{"replaceProviders": boolSchema()})},
 		{"name": "testdesk_tests", "description": "Return a paged, filtered compact test catalog. Prefer IDs from this tool when running tests.", "inputSchema": projectSchema(map[string]any{"limit": numberSchema(), "offset": numberSchema(), "query": stringSchema(), "providerIds": stringArraySchema(), "providerKinds": stringArraySchema(), "statuses": stringArraySchema(), "layers": stringArraySchema(), "modules": stringArraySchema(), "tags": stringArraySchema()})},
 		{"name": "testdesk_run_status", "description": "Return compact active and recent run status without catalog data.", "inputSchema": projectSchema(map[string]any{})},
@@ -53,9 +53,10 @@ func (s *Server) pagedProjects(args map[string]any) (any, error) {
 	}
 	projects := make([]map[string]any, 0, len(value.Projects))
 	for _, project := range value.Projects {
+		inspection := config.Inspect(project.Root)
 		projects = append(projects, map[string]any{
 			"root": project.Root, "name": project.Name, "active": active != "" && samePath(project.Root, active),
-			"configured": config.Exists(project.Root), "lastOpened": project.LastOpenedAt,
+			"configured": inspection.State == config.ConfigValid, "configurationState": string(inspection.State), "lastOpened": project.LastOpenedAt,
 		})
 	}
 	for _, mgr := range s.loadedManagers() {
@@ -153,21 +154,69 @@ func (s *Server) addProject(args map[string]any) (any, error) {
 		}
 		return nil, fmt.Errorf("%s is not a directory", root)
 	}
-	cfg := config.Detect(root)
-	if config.Exists(root) {
-		cfg, err = config.Load(root)
-		if err != nil {
-			return nil, err
+	name := strings.TrimSpace(stringArg(args, "name"))
+	recoveryName := name
+	if recoveryName == "" {
+		if value, prefErr := prefs.Load(); prefErr == nil {
+			for _, project := range value.Projects {
+				if samePath(project.Root, root) {
+					recoveryName = project.Name
+					break
+				}
+			}
 		}
-	} else if err := config.Save(root, cfg); err != nil {
-		return nil, err
 	}
-	if name := strings.TrimSpace(stringArg(args, "name")); name != "" {
+	created := false
+	recovered := false
+	backupPath := ""
+	warnings := []string{}
+	state := config.ConfigValid
+	var cfg domain.ProjectConfig
+	var previous *domain.ProjectConfig
+	for _, loaded := range s.loadedManagers() {
+		if samePath(loaded.ProjectRoot(), root) {
+			loadedCfg := loaded.Config()
+			previous = &loadedCfg
+			break
+		}
+	}
+
+	inspection := config.Inspect(root)
+	previousState := inspection.State
+	switch inspection.State {
+	case config.ConfigMissing:
+		result, regenerateErr := config.RegenerateWithPrevious(root, recoveryName, false, previous)
+		if regenerateErr != nil {
+			return nil, regenerateErr
+		}
+		cfg = result.Config
+		warnings = append(warnings, result.Warnings...)
+		created = true
+	case config.ConfigValid:
+		cfg = inspection.Config
+	case config.ConfigCorrupt:
+		state = config.ConfigCorrupt
+		if !boolArg(args, "replaceCorrupt", false) {
+			return nil, fmt.Errorf("%w: pass replaceCorrupt=true to back it up and regenerate", config.ErrCorruptConfig)
+		}
+		result, regenerateErr := config.RegenerateWithPrevious(root, recoveryName, true, previous)
+		if regenerateErr != nil {
+			return nil, regenerateErr
+		}
+		cfg = result.Config
+		recovered = true
+		backupPath = result.BackupPath
+		warnings = append(warnings, result.Warnings...)
+	default:
+		return nil, inspection.Err
+	}
+	if name != "" && cfg.Name != name {
 		cfg.Name = name
 		if err := config.Save(root, cfg); err != nil {
 			return nil, err
 		}
 	}
+	state = config.ConfigValid
 	if _, err := prefs.UpsertProject(root, cfg.Name); err != nil {
 		return nil, err
 	}
@@ -182,7 +231,17 @@ func (s *Server) addProject(args map[string]any) (any, error) {
 	if activeMgr := s.activeManager(); activeMgr != nil {
 		active = samePath(activeMgr.ProjectRoot(), root)
 	}
-	return map[string]any{"root": root, "name": cfg.Name, "active": active, "providers": len(cfg.Providers)}, nil
+	response := map[string]any{
+		"root": root, "name": cfg.Name, "active": active, "providers": len(cfg.Providers),
+		"created": created, "recovered": recovered, "configurationState": string(state), "previousState": string(previousState),
+	}
+	if backupPath != "" {
+		response["backupPath"] = backupPath
+	}
+	if len(warnings) > 0 {
+		response["warnings"] = warnings
+	}
+	return response, nil
 }
 
 func (s *Server) configureProject(args map[string]any) (any, error) {

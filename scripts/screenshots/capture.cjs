@@ -73,6 +73,8 @@ function bridgeScript(fixtures, snapshot) {
     SetCompactExpanded: async () => {},
     ApplyWidgetVisibility: async () => {},
     SaveUI: async () => data.ui,
+    SavePreferences: async () => data.ui,
+    SetLiveOutputLayout: async (height, collapsed) => ({ ...data.ui, liveOutputHeight: height, liveOutputCollapsed: collapsed }),
     Control: async () => {},
     SwitchProject: async () => ({ startup: data.startup, snapshot: data.snapshot }),
     Diagnostics: async (runId) => ({ run: [data.snapshot.running, ...data.snapshot.recentRuns].find((r) => r && r.id === runId) || null, log: data.runLogs[runId] || '', path: '' }),

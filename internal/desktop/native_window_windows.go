@@ -34,6 +34,7 @@ var (
 	setWindowPos             = user32DLL.NewProc("SetWindowPos")
 	showWindow               = user32DLL.NewProc("ShowWindow")
 	monitorFromWindow        = user32DLL.NewProc("MonitorFromWindow")
+	monitorFromRect          = user32DLL.NewProc("MonitorFromRect")
 	getMonitorInfoW          = user32DLL.NewProc("GetMonitorInfoW")
 	dwmSetWindowAttribute    = dwmapiDLL.NewProc("DwmSetWindowAttribute")
 
@@ -177,4 +178,89 @@ func nativeCompactPosition(x int, y int, width int, height int, persisted bool) 
 		positionY = bottom
 	}
 	return int(positionX), int(positionY), true
+}
+
+// nativeManagerGeometry restores a manager window onto the nearest current
+// monitor work area. Minimised windows are filtered before geometry is stored,
+// so this handles disconnected monitors, negative coordinates and DPI-scaled
+// work areas without trusting stale raw coordinates.
+func nativeManagerGeometry(x int, y int, width int, height int, minWidth int, minHeight int, persisted bool) (int, int, int, int, bool) {
+	if width <= 0 {
+		width = 1250
+	}
+	if height <= 0 {
+		height = 825
+	}
+	if minWidth <= 0 {
+		minWidth = 920
+	}
+	if minHeight <= 0 {
+		minHeight = 560
+	}
+	if width < minWidth {
+		width = minWidth
+	}
+	if height < minHeight {
+		height = minHeight
+	}
+
+	rect := nativeRect{Left: int32(x), Top: int32(y), Right: int32(x + width), Bottom: int32(y + height)}
+	monitor, _, _ := monitorFromRect.Call(uintptr(unsafe.Pointer(&rect)), 2) // MONITOR_DEFAULTTONEAREST
+	if monitor == 0 {
+		origin := nativeRect{Left: 0, Top: 0, Right: 1, Bottom: 1}
+		monitor, _, _ = monitorFromRect.Call(uintptr(unsafe.Pointer(&origin)), 1) // MONITOR_DEFAULTTOPRIMARY
+	}
+	if monitor == 0 {
+		return 0, 0, 0, 0, false
+	}
+	info := nativeMonitorInfo{Size: uint32(unsafe.Sizeof(nativeMonitorInfo{}))}
+	ok, _, _ := getMonitorInfoW.Call(monitor, uintptr(unsafe.Pointer(&info)))
+	if ok == 0 {
+		return 0, 0, 0, 0, false
+	}
+	workWidth := int(info.Work.Right - info.Work.Left)
+	workHeight := int(info.Work.Bottom - info.Work.Top)
+	if workWidth <= 0 || workHeight <= 0 {
+		return 0, 0, 0, 0, false
+	}
+	if width > workWidth {
+		width = workWidth
+	}
+	if height > workHeight {
+		height = workHeight
+	}
+	if width < minWidth && minWidth <= workWidth {
+		width = minWidth
+	}
+	if height < minHeight && minHeight <= workHeight {
+		height = minHeight
+	}
+
+	if !persisted {
+		x = int(info.Work.Left) + (workWidth-width)/2
+		y = int(info.Work.Top) + (workHeight-height)/2
+		return x, y, width, height, true
+	}
+
+	minX := int(info.Work.Left)
+	minY := int(info.Work.Top)
+	maxX := int(info.Work.Right) - width
+	maxY := int(info.Work.Bottom) - height
+	if maxX < minX {
+		maxX = minX
+	}
+	if maxY < minY {
+		maxY = minY
+	}
+	if x < minX {
+		x = minX
+	} else if x > maxX {
+		x = maxX
+	}
+	if y < minY {
+		y = minY
+	} else if y > maxY {
+		y = maxY
+	}
+	return x, y, width, height, true
 }

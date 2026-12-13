@@ -8,6 +8,10 @@ The desktop owns project managers and the local MCP service. A stdio MCP bridge 
 
 Each project manager owns its queue, catalog and current execution state. Manager mutexes protect shared state; discovery is serialized per project. Different projects can execute concurrently. Returned run snapshots are copied to avoid exposing state that the queue is mutating.
 
+Discovery outcomes are part of manager state, not inferred by the frontend. A refresh records `completed`, `empty`, `partial`, `failed` or `cancelled`, per-provider success/failure counts and an actionable warning while retaining successful and previously valid catalog entries. Desktop and MCP responses carry the same outcome, so a non-empty catalog and a provider warning can be true at the same time. Desktop discovery starts are tracked per manager so a newer refresh cancels an older one, and responses are validated against the originating project before replacing frontend state.
+
+The scheduler owns pause semantics. A dispatch decision and the transition of an item to `running` happen in one critical section; once `pause` returns, no queued item can start. Resume uses an event-driven wake-up, never polling. In-flight provider processes finish normally and remain visible as in-flight work; TestDesk does not suspend operating-system processes.
+
 ## Execution and results
 
 Configuration selects provider commands and parsers. Discovery records identities used by targeted execution; identity requirements vary across Go packages, .NET cases, Cargo targets and JavaScript projects. Missing or ambiguous identities fail selection rather than broadening a requested run.
@@ -15,6 +19,12 @@ Configuration selects provider commands and parsers. Discovery records identitie
 The runner captures stdout/stderr, streams events and enforces timeouts. Each stream has a 32 MiB capture limit, including unterminated lines. Exceeding it cancels execution and reports an error; incomplete output is discarded. Windows uses kill-on-close job objects. Unix uses process groups and bounded output-pipe waits. Processes that escape those boundaries are not guaranteed to be contained.
 
 The manager combines command status with parsed result evidence. A failed command makes the run fail; conclusive per-test report evidence can still retain that case's outcome. Missing or malformed reports do not establish a pass. Exit-only custom providers intentionally use a different contract. See [providers](PROVIDERS.md).
+
+## Desktop presentation
+
+The Test Manager, compact controller and MCP all call the same application/manager methods. Live output has one DOM element and one diagnostics-backed state; when a run is active the element is moved into the resizable panel below the test list, and it returns to the Active Run pane at terminal state. Moving the element preserves the captured text and scroll position. Output is rendered as text nodes, never HTML; classification uses provider/result-aware prefixes rather than substring matching ("0 failed" is not a failure), and the raw log remains authoritative for copy and export.
+
+Configuration recovery lives in `internal/config`: inspection distinguishes missing, corrupt and inaccessible state, and regeneration reuses detection without touching the project's workspace history. The UI and MCP both call this same path. Window geometry is persisted only when visible and valid, and restored against current monitor work areas.
 
 ## Storage
 

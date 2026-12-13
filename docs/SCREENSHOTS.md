@@ -40,6 +40,8 @@ Microsoft Edge's GUI build returned before writing output on the machine where t
 
 Sample data uses a neutral project root (`C:\Users\demo\Documents\GitHub\...`). Test names are real names from the TestDesk and Workcopy Go suites, but the statuses, durations and the one failure are sample values.
 
+The shot set covers the manager with active-run details and a colour-formatted live output panel below the test list, a failed recent run with saved-output attribution, compact controllers, projects, and both settings tabs, including the styled General preferences.
+
 ## Adding or changing a shot
 
 1. Add an entry to `SHOTS` in `scenarios.cjs`, with a unique `name` and a `description`. Keep one screen per shot, and do not repeat a screen that another shot already shows.

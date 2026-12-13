@@ -16,6 +16,12 @@ const (
 	StatusTimedOut  Status = "timed_out"
 )
 
+const (
+	DefaultLiveOutputHeight = 220
+	MinLiveOutputHeight     = 140
+	MaxLiveOutputHeight     = 720
+)
+
 // VisibilityMode controls the compact controller window behaviour.
 type VisibilityMode string
 
@@ -99,6 +105,10 @@ type UIConfig struct {
 	AlwaysOnTop           bool           `json:"alwaysOnTop"`
 	TopmostMode           VisibilityMode `json:"topmostMode,omitempty"`
 	StartMinimized        bool           `json:"startMinimized"`
+	MinimiseToTray        *bool          `json:"minimiseToTray,omitempty"`
+	ColourFormattedOutput *bool          `json:"colourFormattedOutput,omitempty"`
+	LiveOutputHeight      int            `json:"liveOutputHeight,omitempty"`
+	LiveOutputCollapsed   bool           `json:"liveOutputCollapsed,omitempty"`
 	CompactWidth          int            `json:"compactWidth"`
 	CompactHeight         int            `json:"compactHeight"`
 	CompactExpandedHeight int            `json:"compactExpandedHeight"`
@@ -107,7 +117,32 @@ type UIConfig struct {
 	CompactPositionSet    bool           `json:"compactPositionSet,omitempty"`
 	ManagerWidth          int            `json:"managerWidth"`
 	ManagerHeight         int            `json:"managerHeight"`
+	ManagerX              int            `json:"managerX,omitempty"`
+	ManagerY              int            `json:"managerY,omitempty"`
+	ManagerPositionSet    bool           `json:"managerPositionSet,omitempty"`
 	LogRetentionDays      int            `json:"logRetentionDays,omitempty"`
+}
+
+// Bool returns a pointer to value for optional boolean settings.
+func Bool(value bool) *bool { return &value }
+
+// BoolValue resolves an optional boolean with its backwards-compatible default.
+func BoolValue(value *bool, fallback bool) bool {
+	if value == nil {
+		return fallback
+	}
+	return *value
+}
+
+// MinimiseToTrayEnabled defaults to true so existing installations retain the
+// established minimise behaviour until the user explicitly changes it.
+func (ui UIConfig) MinimiseToTrayEnabled() bool {
+	return BoolValue(ui.MinimiseToTray, true)
+}
+
+// ColourFormattedOutputEnabled defaults to true for existing installations.
+func (ui UIConfig) ColourFormattedOutputEnabled() bool {
+	return BoolValue(ui.ColourFormattedOutput, true)
 }
 
 // ProjectConfig is stored in testdesk.json at the project root.
@@ -220,6 +255,8 @@ type Snapshot struct {
 	TestCount         int        `json:"testCount"`
 	QueuedCount       int        `json:"queuedCount"`
 	Paused            bool       `json:"paused"`
+	DiscoveryState    string     `json:"discoveryState,omitempty"`
+	DiscoveryError    string     `json:"discoveryError,omitempty"`
 	Running           *Run       `json:"running,omitempty"`
 	RecentRuns        []Run      `json:"recentRuns"`
 	Tests             []TestCase `json:"tests,omitempty"`

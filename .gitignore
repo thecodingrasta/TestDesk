@@ -17,6 +17,7 @@ coverage/
 *.testdesk-backup-*
 __pycache__/
 *.pyc
+docs/capture/
 
 # Generated packages; the Wails icons below are source assets
 dist/
@@ -37,6 +38,7 @@ build/windows/*
 .idea/
 .DS_Store
 Thumbs.db
+.kiro/
 
 # Credentials and local overrides
 .env

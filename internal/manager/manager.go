@@ -65,6 +65,7 @@ type Manager struct {
 	itemCancel      context.CancelFunc
 	processing      bool
 	paused          bool
+	pauseChanged    chan struct{}
 	skipRequested   bool
 	stopRequested   bool
 	discoveryStatus DiscoveryStatus
@@ -98,7 +99,7 @@ func New(projectRoot string, cfg domain.ProjectConfig, proc runner.Runner) (*Man
 	for _, test := range catalog {
 		tests[test.ID] = test
 	}
-	m := &Manager{projectRoot: projectRoot, cfg: cfg, store: st, runner: proc, discoveryGate: make(chan struct{}, 1), tests: tests, catalogLoadedAt: modTime}
+	m := &Manager{projectRoot: projectRoot, cfg: cfg, store: st, runner: proc, discoveryGate: make(chan struct{}, 1), tests: tests, catalogLoadedAt: modTime, pauseChanged: make(chan struct{})}
 	if cfg.UI.LogRetentionDays > 0 {
 		_, _ = st.Prune(cfg.UI.LogRetentionDays)
 	}
@@ -124,6 +125,20 @@ func (m *Manager) IsActive() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.processing || m.current != nil || len(m.runQueue) > 0
+}
+
+// CatalogCounts returns the loaded catalog size without reading run history or
+// re-scanning the catalog file. Project listings use this to stay cheap.
+func (m *Manager) CatalogCounts() (tests int, providers int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	enabled := 0
+	for _, provider := range m.cfg.Providers {
+		if provider.Enabled {
+			enabled++
+		}
+	}
+	return len(m.tests), enabled
 }
 
 func (m *Manager) Store() *store.Store { return m.store }
@@ -166,15 +181,26 @@ func boundedDiscoveryText(value string) string {
 	return strings.ToValidUTF8(value[:256], "")
 }
 
+func resultErrString(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
 // DiscoveryStatus describes observed discovery activity without retaining output.
 type DiscoveryStatus struct {
 	Active            bool       `json:"active"`
 	Outcome           string     `json:"outcome"`
+	Phase             string     `json:"phase,omitempty"`
 	ProviderID        string     `json:"providerId,omitempty"`
 	ProviderName      string     `json:"providerName,omitempty"`
-	Phase             string     `json:"phase,omitempty"`
 	Current           int        `json:"current"`
 	Total             int        `json:"total"`
+	TestCount         int        `json:"testCount"`
+	ProviderFailures  int        `json:"providerFailures"`
+	SucceededProvider int        `json:"succeededProviders"`
+	Warning           string     `json:"warning,omitempty"`
 	StartedAt         *time.Time `json:"startedAt,omitempty"`
 	ProviderStartedAt *time.Time `json:"providerStartedAt,omitempty"`
 	LastOutputAt      *time.Time `json:"lastOutputAt,omitempty"`
@@ -223,16 +249,31 @@ func (m *Manager) DiscoverWithProgress(ctx context.Context, onProgress DiscoverP
 	m.mu.Lock()
 	m.discoveryStatus = DiscoveryStatus{Active: true, Outcome: "running", Phase: "starting", StartedAt: &started}
 	m.mu.Unlock()
+	providerFailures := 0
+	providerSuccesses := 0
 	defer func() {
 		finished := time.Now().UTC()
 		m.mu.Lock()
 		m.discoveryStatus.Active = false
 		m.discoveryStatus.FinishedAt = &finished
+		m.discoveryStatus.TestCount = len(found)
+		m.discoveryStatus.ProviderFailures = providerFailures
+		m.discoveryStatus.SucceededProvider = providerSuccesses
 		switch {
 		case ctx.Err() != nil:
 			m.discoveryStatus.Outcome = "cancelled"
-		case resultErr != nil:
+			m.discoveryStatus.Warning = "discovery cancelled; previously discovered tests were retained"
+		case resultErr != nil && providerFailures == 0:
 			m.discoveryStatus.Outcome = "failed"
+			m.discoveryStatus.Warning = resultErr.Error()
+		case providerFailures > 0 && providerSuccesses > 0:
+			m.discoveryStatus.Outcome = "partial"
+			m.discoveryStatus.Warning = resultErrString(resultErr)
+		case providerFailures > 0:
+			m.discoveryStatus.Outcome = "failed"
+			m.discoveryStatus.Warning = resultErrString(resultErr)
+		case len(found) == 0:
+			m.discoveryStatus.Outcome = "empty"
 		default:
 			m.discoveryStatus.Outcome = "completed"
 		}
@@ -278,6 +319,7 @@ func (m *Manager) DiscoverWithProgress(ctx context.Context, onProgress DiscoverP
 
 	old := m.catalogMap()
 	preserveProvider := func(provider domain.Provider, cause error) {
+		providerFailures++
 		count := 0
 		for _, test := range old {
 			if test.ProviderID == provider.ID {
@@ -469,6 +511,7 @@ func (m *Manager) DiscoverWithProgress(ctx context.Context, onProgress DiscoverP
 			}
 		}
 		all = append(all, parsed...)
+		providerSuccesses++
 		if onProgress != nil {
 			onProgress(DiscoverProgress{
 				Provider:        provider,
@@ -528,6 +571,11 @@ func (m *Manager) Snapshot(filter domain.Filter) (domain.Snapshot, error) {
 	current := cloneRunPtr(m.current)
 	queued := len(m.runQueue)
 	paused := m.paused
+	discoveryState := m.discoveryStatus.Outcome
+	if discoveryState == "" {
+		discoveryState = "idle"
+	}
+	discoveryError := m.discoveryStatus.Warning
 	m.mu.Unlock()
 
 	_, selected := filters.Apply(tests, filter)
@@ -545,7 +593,7 @@ func (m *Manager) Snapshot(filter domain.Filter) (domain.Snapshot, error) {
 			active = append(active, provider.ID)
 		}
 	}
-	return domain.Snapshot{ProjectName: m.cfg.Name, ProviderCount: len(active), TestCount: len(tests), QueuedCount: queued, Paused: paused, Running: current, RecentRuns: recent, Tests: selected, ActiveProviderIDs: active, GeneratedAt: time.Now().UTC()}, nil
+	return domain.Snapshot{ProjectName: m.cfg.Name, ProviderCount: len(active), TestCount: len(tests), QueuedCount: queued, Paused: paused, DiscoveryState: discoveryState, DiscoveryError: discoveryError, Running: current, RecentRuns: recent, Tests: selected, ActiveProviderIDs: active, GeneratedAt: time.Now().UTC()}, nil
 }
 
 // Plan resolves a run request into executable items without enqueueing anything.
@@ -605,10 +653,16 @@ func (m *Manager) Control(action ControlAction) error {
 	defer m.mu.Unlock()
 	switch action {
 	case ControlPause:
-		m.paused = true
+		if !m.paused {
+			m.paused = true
+			m.notifyPauseLocked()
+		}
 		return nil
 	case ControlResume:
-		m.paused = false
+		if m.paused {
+			m.paused = false
+			m.notifyPauseLocked()
+		}
 		return nil
 	case ControlSkip:
 		if m.current == nil || m.itemCancel == nil {
@@ -624,6 +678,7 @@ func (m *Manager) Control(action ControlAction) error {
 		for i := range m.runQueue {
 			m.runQueue[i].cancelled = true
 		}
+		m.notifyPauseLocked()
 		if m.itemCancel != nil {
 			m.itemCancel()
 		}
@@ -668,6 +723,10 @@ func (m *Manager) processQueue() {
 		m.mu.Lock()
 		if len(m.runQueue) == 0 {
 			m.processing = false
+			if m.paused {
+				m.paused = false
+				m.notifyPauseLocked()
+			}
 			m.mu.Unlock()
 			return
 		}
@@ -709,26 +768,20 @@ func (m *Manager) executeRun(parent context.Context) {
 	}
 
 	for idx := range run.Items {
-		m.waitIfPaused(parent)
-		if parent.Err() != nil {
-			m.finishRemaining(idx, domain.StatusCancelled, "parent context cancelled")
-			break
-		}
-		if m.isStopRequested() {
-			m.finishRemaining(idx, domain.StatusCancelled, "run stopped")
+		if !m.waitForDispatch(parent) {
+			if parent.Err() != nil {
+				m.finishRemaining(idx, domain.StatusCancelled, "parent context cancelled")
+			} else {
+				m.finishRemaining(idx, domain.StatusCancelled, "run stopped")
+			}
 			break
 		}
 
+		// waitForDispatch returns with m.mu held and paused false. Marking the
+		// item running in the same critical section makes the pause
+		// acknowledgement a hard scheduling boundary: once ControlPause returns,
+		// no further item can transition from queued to running.
 		ctx, cancel := context.WithCancel(parent)
-		m.mu.Lock()
-		// Stop can arrive between the check above and dispatch. Do not mark or
-		// start an item after a stop request has already been recorded.
-		if m.stopRequested {
-			m.mu.Unlock()
-			cancel()
-			m.finishRemaining(idx, domain.StatusCancelled, "run stopped")
-			break
-		}
 		m.current.CurrentIndex = idx
 		m.current.Items[idx].Status = domain.StatusRunning
 		started := time.Now().UTC()
@@ -1465,17 +1518,42 @@ func usesDefaultDotNetFilter(spec domain.CommandSpec) bool {
 	return false
 }
 
-func (m *Manager) waitIfPaused(ctx context.Context) {
+// waitForDispatch blocks until the scheduler may start the next queued item.
+// It returns with m.mu held. Pause, resume and stop close pauseChanged so the
+// wait is event-driven rather than dependent on polling.
+func (m *Manager) waitForDispatch(ctx context.Context) bool {
 	for {
 		m.mu.Lock()
-		paused := m.paused
-		stopped := m.stopRequested
-		m.mu.Unlock()
-		if !paused || stopped || ctx.Err() != nil {
-			return
+		if m.stopRequested || ctx.Err() != nil {
+			m.mu.Unlock()
+			return false
 		}
-		time.Sleep(150 * time.Millisecond)
+		if !m.paused {
+			return true
+		}
+		changed := m.pauseSignalLocked()
+		m.mu.Unlock()
+		select {
+		case <-changed:
+		case <-ctx.Done():
+		}
 	}
+}
+
+func (m *Manager) pauseSignalLocked() chan struct{} {
+	if m.pauseChanged == nil {
+		m.pauseChanged = make(chan struct{})
+	}
+	return m.pauseChanged
+}
+
+func (m *Manager) notifyPauseLocked() {
+	if m.pauseChanged == nil {
+		m.pauseChanged = make(chan struct{})
+		return
+	}
+	close(m.pauseChanged)
+	m.pauseChanged = make(chan struct{})
 }
 
 func (m *Manager) finishRemaining(start int, status domain.Status, message string) {
@@ -1493,12 +1571,6 @@ func (m *Manager) finishRemaining(start int, status domain.Status, message strin
 		}
 	}
 	m.current.Passed, m.current.Failed, m.current.Skipped, m.current.Cancelled = countItems(m.current.Items)
-}
-
-func (m *Manager) isStopRequested() bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.stopRequested
 }
 
 func (m *Manager) enabledProviders() []domain.Provider {

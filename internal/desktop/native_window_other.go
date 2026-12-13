@@ -21,3 +21,7 @@ func nativeShowCompact(ctx context.Context, _ bool) {
 func nativeCompactPosition(int, int, int, int, bool) (int, int, bool) {
 	return 0, 0, false
 }
+
+func nativeManagerGeometry(int, int, int, int, int, int, bool) (int, int, int, int, bool) {
+	return 0, 0, 0, 0, false
+}

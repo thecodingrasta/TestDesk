@@ -23,3 +23,9 @@ func shouldKeepWidgetOnTop(ui domain.UIConfig, active bool) bool {
 		return false
 	}
 }
+
+// shouldHandleMinimiseInApp distinguishes the Test Manager's minimise policy
+// from widget visibility. Existing widget-off mode keeps native minimise.
+func shouldHandleMinimiseInApp(ui domain.UIConfig) bool {
+	return ui.MinimiseToTrayEnabled() && ui.WidgetMode != domain.VisibilityOff
+}

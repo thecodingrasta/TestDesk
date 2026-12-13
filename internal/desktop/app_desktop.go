@@ -31,13 +31,15 @@ import (
 var assets embed.FS
 
 type ProjectEntry struct {
-	Root          string `json:"root"`
-	Name          string `json:"name"`
-	Active        bool   `json:"active"`
-	Configured    bool   `json:"configured"`
-	LastOpened    string `json:"lastOpened"`
-	ProviderCount int    `json:"providerCount"`
-	TestCount     int    `json:"testCount"`
+	Root               string `json:"root"`
+	Name               string `json:"name"`
+	Active             bool   `json:"active"`
+	Configured         bool   `json:"configured"`
+	ConfigurationState string `json:"configurationState"`
+	ConfigurationError string `json:"configurationError,omitempty"`
+	LastOpened         string `json:"lastOpened"`
+	ProviderCount      int    `json:"providerCount"`
+	TestCount          int    `json:"testCount"`
 }
 
 type ProjectActivity struct {
@@ -80,9 +82,55 @@ type SetupRequest struct {
 }
 
 type SetupResponse struct {
+	ProjectRoot     string               `json:"projectRoot,omitempty"`
 	Config          domain.ProjectConfig `json:"config"`
 	Snapshot        domain.Snapshot      `json:"snapshot"`
 	DiscoverWarning string               `json:"discoverWarning,omitempty"`
+}
+
+type discoveryRun struct {
+	cancel     context.CancelFunc
+	generation uint64
+}
+
+func (a *App) startDiscovery(mgr *manager.Manager) (context.Context, uint64) {
+	a.discoveryMu.Lock()
+	if a.discoveries == nil {
+		a.discoveries = make(map[*manager.Manager]discoveryRun)
+	}
+	if current, exists := a.discoveries[mgr]; exists {
+		current.cancel()
+	}
+	a.discoveryGeneration++
+	generation := a.discoveryGeneration
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	a.discoveries[mgr] = discoveryRun{cancel: cancel, generation: generation}
+	a.discoveryMu.Unlock()
+	return ctx, generation
+}
+
+func (a *App) finishDiscovery(mgr *manager.Manager, generation uint64) {
+	a.discoveryMu.Lock()
+	if current, exists := a.discoveries[mgr]; exists && current.generation == generation {
+		delete(a.discoveries, mgr)
+		current.cancel()
+	}
+	a.discoveryMu.Unlock()
+}
+
+func discoveryWarning(err error, status manager.DiscoveryStatus) string {
+	if status.Warning != "" {
+		return status.Warning
+	}
+	if err != nil {
+		return err.Error()
+	}
+	switch status.Outcome {
+	case "failed", "partial", "cancelled":
+		return "discovery " + status.Outcome
+	default:
+		return ""
+	}
 }
 
 const loadingEvent = "testdesk:loading"
@@ -103,8 +151,18 @@ type LoadingState struct {
 }
 
 type WorkspaceResponse struct {
-	Startup  StartupState    `json:"startup"`
-	Snapshot domain.Snapshot `json:"snapshot"`
+	ProjectRoot string          `json:"projectRoot,omitempty"`
+	Warning     string          `json:"warning,omitempty"`
+	Startup     StartupState    `json:"startup"`
+	Snapshot    domain.Snapshot `json:"snapshot"`
+}
+
+type RegenerateConfigResponse struct {
+	Outcome    config.RecoveryOutcome `json:"outcome"`
+	State      config.ConfigState     `json:"state"`
+	BackupPath string                 `json:"backupPath,omitempty"`
+	Warnings   []string               `json:"warnings,omitempty"`
+	Startup    StartupState           `json:"startup"`
 }
 
 type App struct {
@@ -128,6 +186,12 @@ type App struct {
 	loading              LoadingState
 	lifecycleOwner       *lifecycle.Owner
 	automaticStart       bool
+	chooserActive        bool
+	projectSwitchMu      sync.Mutex
+	discoveryMu          sync.Mutex
+	discoveryGeneration  uint64
+	discoveries          map[*manager.Manager]discoveryRun
+	directoryChooser     func(context.Context, runtime.OpenDialogOptions) (string, error)
 }
 
 func Run(projectRoot string, automatic ...bool) error {
@@ -171,6 +235,7 @@ func Run(projectRoot string, automatic ...bool) error {
 		initialRoot:          initialRoot,
 		initialConfigured:    configured,
 		lifecycleOwner:       owner,
+		discoveries:          map[*manager.Manager]discoveryRun{},
 		loading: LoadingState{
 			Active: true, Operation: "startup", Title: "Opening TestDesk",
 			Detail: "Preparing your test workspace…", StartedAt: time.Now().Format(time.RFC3339Nano),
@@ -352,10 +417,6 @@ func (a *App) uiConfig() domain.UIConfig {
 	return config.Normalise(suggested, domain.ProjectConfig{}).UI
 }
 
-func (a *App) Startup() StartupState {
-	return a.currentStartupState()
-}
-
 func (a *App) Initialise(includeTests bool) (WorkspaceResponse, error) {
 	a.initialiseOnce.Do(func() {
 		if a.initialConfigured {
@@ -413,13 +474,32 @@ func (a *App) updateLoadingWithProgress(operation string, title string, detail s
 
 func (a *App) updateLoadingState(state LoadingState) {
 	a.mu.Lock()
+	if a.loading.Active && a.loading.Operation != "" && state.Operation != "" && a.loading.Operation != state.Operation {
+		a.mu.Unlock()
+		return
+	}
 	if state.StartedAt == "" {
 		state.StartedAt = a.loading.StartedAt
 		if state.StartedAt == "" {
 			state.StartedAt = time.Now().Format(time.RFC3339Nano)
 		}
 	}
+	if state.Percent == 0 && a.loading.Operation == state.Operation {
+		state.Percent = a.loading.Percent
+	}
 	state.Active = true
+	a.loading = state
+	a.mu.Unlock()
+	a.emitLoading(state)
+}
+
+func (a *App) finishLoading(operation string, title string, detail string) {
+	state := LoadingState{Active: false, Operation: operation, Title: title, Detail: detail}
+	a.mu.Lock()
+	if a.loading.Active && a.loading.Operation != "" && a.loading.Operation != operation {
+		a.mu.Unlock()
+		return
+	}
 	a.loading = state
 	a.mu.Unlock()
 	a.emitLoading(state)
@@ -443,14 +523,6 @@ func (a *App) reportDiscoverProgress(operation string, p manager.DiscoverProgres
 	})
 }
 
-func (a *App) finishLoading(operation string, title string, detail string) {
-	state := LoadingState{Active: false, Operation: operation, Title: title, Detail: detail}
-	a.mu.Lock()
-	a.loading = state
-	a.mu.Unlock()
-	a.emitLoading(state)
-}
-
 func (a *App) emitLoading(state LoadingState) {
 	if a.ctx != nil {
 		runtime.EventsEmit(a.ctx, loadingEvent, state)
@@ -458,20 +530,27 @@ func (a *App) emitLoading(state LoadingState) {
 }
 
 func (a *App) workspaceResponse(includeTests bool) (WorkspaceResponse, error) {
+	return a.workspaceResponseForManager(a.manager(), a.activeProjectRoot(), includeTests)
+}
+
+func (a *App) workspaceResponseForManager(mgr *manager.Manager, root string, includeTests bool) (WorkspaceResponse, error) {
 	state := a.currentStartupState()
-	if !state.Configured {
-		return WorkspaceResponse{Startup: state}, nil
-	}
-	limit := 0
-	if includeTests {
-		limit = 10000
+	if mgr == nil {
+		return WorkspaceResponse{ProjectRoot: root, Startup: state}, nil
 	}
 	a.updateLoading(a.LoadingState().Operation, "Loading test catalogue", state.ProjectName)
-	snapshot, err := a.Snapshot(domain.Filter{Limit: limit})
+	snapshot, err := mgr.Snapshot(domain.Filter{Limit: 10000})
 	if err != nil {
 		return WorkspaceResponse{}, err
 	}
-	return WorkspaceResponse{Startup: state, Snapshot: snapshot}, nil
+	if !includeTests {
+		snapshot.Tests = nil
+	}
+	return WorkspaceResponse{ProjectRoot: root, Startup: state, Snapshot: snapshot}, nil
+}
+
+func (a *App) Startup() StartupState {
+	return a.currentStartupState()
 }
 
 func (a *App) currentStartupState() StartupState {
@@ -519,27 +598,34 @@ func (a *App) projectEntries(activeRoot string) []ProjectEntry {
 	entries := make([]ProjectEntry, 0, len(userPrefs.Projects))
 	for _, project := range userPrefs.Projects {
 		entry := ProjectEntry{
-			Root:       project.Root,
-			Name:       project.Name,
-			LastOpened: project.LastOpenedAt.Format(time.RFC3339),
-			Active:     samePath(project.Root, activeRoot),
-			Configured: config.Exists(project.Root),
+			Root:               project.Root,
+			Name:               project.Name,
+			LastOpened:         project.LastOpenedAt.Format(time.RFC3339),
+			Active:             samePath(project.Root, activeRoot),
+			ConfigurationState: string(config.ConfigMissing),
 		}
-		if entry.Configured {
-			if cfg, loadErr := config.Load(project.Root); loadErr == nil && cfg.Name != "" {
-				if cfg.Name != entry.Name {
-					entry.Name = cfg.Name
-				}
-				entry.ProviderCount = len(cfg.Providers)
+		a.mu.RLock()
+		mgr := a.managers[project.Root]
+		a.mu.RUnlock()
+		if mgr != nil {
+			cfg := mgr.Config()
+			entry.Configured = true
+			entry.ConfigurationState = string(config.ConfigValid)
+			if cfg.Name != "" {
+				entry.Name = cfg.Name
 			}
-			a.mu.RLock()
-			mgr := a.managers[project.Root]
-			a.mu.RUnlock()
-			if mgr != nil {
-				if snap, err := mgr.Snapshot(domain.Filter{Limit: 1}); err == nil {
-					entry.ProviderCount = snap.ProviderCount
-					entry.TestCount = snap.TestCount
+			entry.TestCount, entry.ProviderCount = mgr.CatalogCounts()
+		} else {
+			inspection := config.Inspect(project.Root)
+			entry.ConfigurationState = string(inspection.State)
+			entry.Configured = inspection.State == config.ConfigValid
+			if inspection.State == config.ConfigValid {
+				if inspection.Config.Name != "" {
+					entry.Name = inspection.Config.Name
 				}
+				entry.ProviderCount = len(inspection.Config.Providers)
+			} else if inspection.Err != nil {
+				entry.ConfigurationError = inspection.Err.Error()
 			}
 		}
 		if entry.Name == "" {
@@ -587,12 +673,18 @@ func (a *App) SwitchProject(projectRoot string, includeTests bool) (WorkspaceRes
 	if !config.Exists(projectRoot) {
 		return WorkspaceResponse{}, fmt.Errorf("%s does not contain %s", projectRoot, config.FileName)
 	}
+	// Switching is a single-writer operation. Serialising it prevents an older
+	// slow project load from committing over a newer selection.
+	a.projectSwitchMu.Lock()
+	defer a.projectSwitchMu.Unlock()
+
 	a.beginLoading("switch-project", "Switching project", filepath.Base(projectRoot))
+	a.updateLoading("switch-project", "Reading project configuration", filepath.Base(projectRoot))
 	if err := a.loadProject(projectRoot); err != nil {
 		a.finishLoading("switch-project", "Project switch failed", err.Error())
 		return WorkspaceResponse{}, err
 	}
-	a.updateLoading("switch-project", "Preparing project", "Reading providers, history and saved test status…")
+	a.updateLoadingWithProgress("switch-project", "Preparing project", "Reading providers and saved test state…", 40)
 	response, err := a.workspaceResponse(includeTests)
 	if err != nil {
 		a.finishLoading("switch-project", "Project switch failed", err.Error())
@@ -606,33 +698,44 @@ func (a *App) RefreshProject(projectRoot string, includeTests bool) (WorkspaceRe
 	if strings.TrimSpace(projectRoot) == "" {
 		return WorkspaceResponse{}, errors.New("project root is required")
 	}
-	a.beginLoading("refresh-project", "Refreshing project", filepath.Base(projectRoot))
-	projectManager, err := a.managerForProject(projectRoot)
+	absRoot, err := filepath.Abs(projectRoot)
+	if err != nil {
+		return WorkspaceResponse{}, err
+	}
+	a.beginLoading("refresh-project", "Refreshing project", filepath.Base(absRoot))
+	projectManager, err := a.managerForProject(absRoot)
 	if err != nil {
 		a.finishLoading("refresh-project", "Refresh failed", err.Error())
 		return WorkspaceResponse{}, err
 	}
-	a.updateLoadingWithProgress("refresh-project", "Discovering tests", "Running configured provider discovery commands…", 15)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-	defer cancel()
-	if _, err := projectManager.DiscoverWithProgress(ctx, func(progress manager.DiscoverProgress) {
-		a.reportDiscoverProgress("refresh-project", progress)
-	}); err != nil {
-		a.finishLoading("refresh-project", "Refresh failed", err.Error())
-		return WorkspaceResponse{}, err
-	}
-	if samePath(projectRoot, a.activeProjectRoot()) {
-		if err := a.loadProject(projectRoot); err != nil {
+	if cfg, loadErr := config.Load(absRoot); loadErr == nil {
+		if err := projectManager.UpdateConfig(cfg); err != nil {
 			a.finishLoading("refresh-project", "Refresh failed", err.Error())
 			return WorkspaceResponse{}, err
 		}
+	} else {
+		a.finishLoading("refresh-project", "Refresh failed", loadErr.Error())
+		return WorkspaceResponse{}, loadErr
 	}
-	response, err := a.workspaceResponse(includeTests)
+	a.updateLoadingWithProgress("refresh-project", "Discovering tests", "Running configured provider discovery commands…", 15)
+	ctx, generation := a.startDiscovery(projectManager)
+	_, discoverErr := projectManager.DiscoverWithProgress(ctx, func(progress manager.DiscoverProgress) {
+		a.reportDiscoverProgress("refresh-project", progress)
+	})
+	a.finishDiscovery(projectManager, generation)
+	response, err := a.workspaceResponseForManager(projectManager, absRoot, includeTests)
 	if err != nil {
 		a.finishLoading("refresh-project", "Refresh failed", err.Error())
 		return WorkspaceResponse{}, err
 	}
-	a.finishLoading("refresh-project", "Project refreshed", filepath.Base(projectRoot))
+	response.Warning = discoveryWarning(discoverErr, projectManager.DiscoveryStatus())
+	title := "Project refreshed"
+	detail := filepath.Base(absRoot)
+	if response.Warning != "" {
+		title = "Discovery completed with warnings"
+		detail = response.Warning
+	}
+	a.finishLoading("refresh-project", title, detail)
 	return response, nil
 }
 func (a *App) RenameProject(projectRoot string, displayName string) (StartupState, error) {
@@ -682,30 +785,108 @@ func (a *App) ForgetProject(projectRoot string) (StartupState, error) {
 	}
 	a.mu.Lock()
 	delete(a.managers, absRoot)
-	if samePath(a.projectRoot, absRoot) {
+	wasActive := samePath(a.projectRoot, absRoot)
+	if wasActive {
 		a.projectRoot = ""
+	}
+	a.mu.Unlock()
+	if wasActive {
 		for _, entry := range a.projectEntries("") {
 			if entry.Configured {
+				a.mu.Lock()
 				a.projectRoot = entry.Root
+				a.mu.Unlock()
 				break
 			}
 		}
 	}
-	a.mu.Unlock()
-	if a.projectRoot != "" {
-		_ = a.loadProject(a.projectRoot)
+	if a.activeProjectRoot() != "" {
+		_ = a.loadProject(a.activeProjectRoot())
 	}
 	return a.currentStartupState(), nil
 }
 
+func (a *App) RegenerateProjectConfig(projectRoot string, replaceCorrupt bool) (RegenerateConfigResponse, error) {
+	if strings.TrimSpace(projectRoot) == "" {
+		return RegenerateConfigResponse{State: config.ConfigInaccessible}, errors.New("project root is required")
+	}
+	absRoot, err := filepath.Abs(strings.TrimSpace(projectRoot))
+	if err != nil {
+		return RegenerateConfigResponse{State: config.ConfigInaccessible}, err
+	}
+	displayName := ""
+	if userPrefs, prefErr := prefs.Load(); prefErr == nil {
+		for _, project := range userPrefs.Projects {
+			if samePath(project.Root, absRoot) {
+				displayName = project.Name
+				break
+			}
+		}
+	}
+	var previous *domain.ProjectConfig
+	a.mu.RLock()
+	existing := a.managers[absRoot]
+	a.mu.RUnlock()
+	if existing != nil {
+		cfg := existing.Config()
+		previous = &cfg
+	}
+	result, err := config.RegenerateWithPrevious(absRoot, displayName, replaceCorrupt, previous)
+	response := RegenerateConfigResponse{
+		Outcome:    result.Outcome,
+		State:      result.State,
+		BackupPath: result.BackupPath,
+		Warnings:   result.Warnings,
+	}
+	if err != nil {
+		return response, err
+	}
+	mgr, err := a.managerForProject(absRoot)
+	if err != nil {
+		return response, err
+	}
+	if err := mgr.UpdateConfig(result.Config); err != nil {
+		return response, err
+	}
+	if _, err := prefs.UpsertProject(absRoot, result.Config.Name); err != nil {
+		return response, err
+	}
+	if result.Outcome == config.RecoveryUnchanged {
+		response.Warnings = append(response.Warnings, "Configuration was already valid; no changes were needed.")
+	}
+	response.Startup = a.currentStartupState()
+	return response, nil
+}
+
 func (a *App) ChooseProject() (string, error) {
+	a.mu.Lock()
+	if a.chooserActive {
+		a.mu.Unlock()
+		return "", nil
+	}
 	if a.ctx == nil {
+		a.mu.Unlock()
 		return "", errors.New("desktop context is not ready")
 	}
-	state := a.currentStartupState()
-	chosen, err := runtime.OpenDirectoryDialog(a.ctx, runtime.OpenDialogOptions{
+	a.chooserActive = true
+	ctx := a.ctx
+	suggested := a.suggestedProjectRoot
+	chooser := a.directoryChooser
+	a.mu.Unlock()
+	defer func() {
+		a.mu.Lock()
+		a.chooserActive = false
+		a.mu.Unlock()
+	}()
+
+	// Open the native dialog without first building the full startup state.
+	// Building it scans the suggested tree and delays the first dialog.
+	if chooser == nil {
+		chooser = runtime.OpenDirectoryDialog
+	}
+	chosen, err := chooser(ctx, runtime.OpenDialogOptions{
 		Title:                "Choose a project folder for TestDesk",
-		DefaultDirectory:     state.SuggestedProjectRoot,
+		DefaultDirectory:     suggested,
 		CanCreateDirectories: false,
 		ShowHiddenFiles:      true,
 	})
@@ -802,21 +983,26 @@ func (a *App) SetupProject(request SetupRequest) (response SetupResponse, result
 	var discoverWarning string
 	if request.AutoDiscover && mgr != nil {
 		a.updateLoadingWithProgress("setup-project", "Discovering tests", "Scanning configured providers…", 15)
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		ctx, generation := a.startDiscovery(mgr)
 		_, discoverErr := mgr.DiscoverWithProgress(ctx, func(progress manager.DiscoverProgress) {
 			a.reportDiscoverProgress("setup-project", progress)
 		})
-		cancel()
+		a.finishDiscovery(mgr, generation)
 		if discoverErr != nil {
 			discoverWarning = discoverErr.Error()
 		}
 	}
 	a.updateLoadingWithProgress("setup-project", "Preparing test catalogue", cfg.Name, 90)
-	snapshot, err := a.Snapshot(domain.Filter{Limit: 5000})
+	var snapshot domain.Snapshot
+	if mgr != nil {
+		snapshot, err = mgr.Snapshot(domain.Filter{Limit: 10000})
+	} else {
+		snapshot, err = a.Snapshot(domain.Filter{Limit: 10000})
+	}
 	if err != nil {
 		return SetupResponse{}, err
 	}
-	response = SetupResponse{Config: cfg, Snapshot: snapshot, DiscoverWarning: discoverWarning}
+	response = SetupResponse{ProjectRoot: absRoot, Config: cfg, Snapshot: snapshot, DiscoverWarning: discoverWarning}
 	a.finishLoading("setup-project", "Project ready", cfg.Name)
 	return response, nil
 }
@@ -829,28 +1015,32 @@ func (a *App) Snapshot(filter domain.Filter) (domain.Snapshot, error) {
 	return mgr.Snapshot(filter)
 }
 
-func (a *App) Discover(includeTests bool) (response WorkspaceResponse, resultErr error) {
+func (a *App) Discover(includeTests bool) (WorkspaceResponse, error) {
 	mgr := a.manager()
 	if mgr == nil {
 		return WorkspaceResponse{}, errors.New("set up a project before discovering tests")
 	}
+	root := mgr.ProjectRoot()
 	a.beginLoading("discover", "Discovering tests", mgr.Config().Name)
-	defer func() {
-		if resultErr != nil {
-			a.finishLoading("discover", "Discovery failed", resultErr.Error())
-		}
-	}()
-	if _, err := mgr.DiscoverWithProgress(context.Background(), func(progress manager.DiscoverProgress) {
+	ctx, generation := a.startDiscovery(mgr)
+	_, discoverErr := mgr.DiscoverWithProgress(ctx, func(progress manager.DiscoverProgress) {
 		a.reportDiscoverProgress("discover", progress)
-	}); err != nil {
+	})
+	a.finishDiscovery(mgr, generation)
+	a.updateLoading("discover", "Preparing test catalogue", mgr.Config().Name)
+	response, err := a.workspaceResponseForManager(mgr, root, includeTests)
+	if err != nil {
+		a.finishLoading("discover", "Discovery failed", err.Error())
 		return WorkspaceResponse{}, err
 	}
-	a.updateLoading("discover", "Preparing test catalogue", mgr.Config().Name)
-	response, resultErr = a.workspaceResponse(includeTests)
-	if resultErr != nil {
-		return WorkspaceResponse{}, resultErr
+	response.Warning = discoveryWarning(discoverErr, mgr.DiscoveryStatus())
+	title := "Discovery complete"
+	detail := response.Startup.ProjectName
+	if response.Warning != "" {
+		title = "Discovery completed with warnings"
+		detail = response.Warning
 	}
-	a.finishLoading("discover", "Discovery complete", response.Startup.ProjectName)
+	a.finishLoading("discover", title, detail)
 	return response, nil
 }
 
@@ -894,6 +1084,28 @@ func (a *App) Control(action string) error {
 	mgr := a.manager()
 	if mgr == nil {
 		return errors.New("set up a project before controlling runs")
+	}
+	// The compact controller represents all loaded projects. When the selected
+	// project is idle, route controls to the single project that owns the active
+	// run so pause/stop cannot be acknowledged against the wrong queue.
+	if !mgr.IsActive() {
+		a.mu.RLock()
+		active := make([]*manager.Manager, 0, 1)
+		seen := map[*manager.Manager]bool{}
+		for _, candidate := range a.managers {
+			if candidate != nil && !seen[candidate] {
+				seen[candidate] = true
+				if candidate.IsActive() {
+					active = append(active, candidate)
+				}
+			}
+		}
+		a.mu.RUnlock()
+		if len(active) == 1 {
+			mgr = active[0]
+		} else if len(active) > 1 {
+			return errors.New("multiple projects have active runs; select the project to control")
+		}
 	}
 	return mgr.Control(manager.ControlAction(action))
 }
@@ -941,42 +1153,86 @@ func (a *App) InstallSkills() (agents.SkillInstallResult, error) {
 	return agents.InstallSkills(root)
 }
 
+func applyWidgetSize(ui *domain.UIConfig, widgetSize string) {
+	if widgetSize == "" || widgetSize == ui.WidgetSize {
+		return
+	}
+	ui.WidgetSize = widgetSize
+	switch strings.ToLower(widgetSize) {
+	case "small":
+		ui.CompactWidth = 380
+		ui.CompactHeight = 96
+		ui.CompactExpandedHeight = 180
+	case "large":
+		ui.CompactWidth = 580
+		ui.CompactHeight = 118
+		ui.CompactExpandedHeight = 230
+	default:
+		ui.WidgetSize = "medium"
+		ui.CompactWidth = 480
+		ui.CompactHeight = 106
+		ui.CompactExpandedHeight = 200
+	}
+}
+
 func (a *App) SaveUI(widgetMode string, topmostMode string, logRetentionDays int, widgetSize string) (domain.UIConfig, error) {
+	return a.mutateUI(func(ui *domain.UIConfig) {
+		if widgetMode != "" {
+			ui.WidgetMode = domain.VisibilityMode(widgetMode)
+		}
+		if topmostMode != "" {
+			ui.TopmostMode = domain.VisibilityMode(topmostMode)
+		}
+		applyWidgetSize(ui, widgetSize)
+		if logRetentionDays >= 0 {
+			ui.LogRetentionDays = logRetentionDays
+		}
+	})
+}
+
+// SavePreferences applies the desktop settings introduced for window and
+// output behaviour while preserving the existing SaveUI contract.
+func (a *App) SavePreferences(widgetMode string, topmostMode string, logRetentionDays int, widgetSize string, minimiseToTray bool, colourFormattedOutput bool) (domain.UIConfig, error) {
+	return a.mutateUI(func(ui *domain.UIConfig) {
+		if widgetMode != "" {
+			ui.WidgetMode = domain.VisibilityMode(widgetMode)
+		}
+		if topmostMode != "" {
+			ui.TopmostMode = domain.VisibilityMode(topmostMode)
+		}
+		applyWidgetSize(ui, widgetSize)
+		if logRetentionDays >= 0 {
+			ui.LogRetentionDays = logRetentionDays
+		}
+		ui.MinimiseToTray = domain.Bool(minimiseToTray)
+		ui.ColourFormattedOutput = domain.Bool(colourFormattedOutput)
+	})
+}
+
+// SetLiveOutputLayout persists presentation-only live output state.
+func (a *App) SetLiveOutputLayout(height int, collapsed bool) (domain.UIConfig, error) {
+	return a.mutateUI(func(ui *domain.UIConfig) {
+		if height > 0 {
+			ui.LiveOutputHeight = height
+		}
+		ui.LiveOutputCollapsed = collapsed
+	})
+}
+
+func (a *App) mutateUI(update func(ui *domain.UIConfig)) (domain.UIConfig, error) {
 	mgr := a.manager()
 	if mgr == nil {
 		return domain.UIConfig{}, errors.New("set up a project before changing UI preferences")
 	}
+	root := a.activeProjectRoot()
+	if root == "" {
+		return domain.UIConfig{}, errors.New("set up a project before changing UI preferences")
+	}
 	cfg := mgr.Config()
-	if widgetMode != "" {
-		cfg.UI.WidgetMode = domain.VisibilityMode(widgetMode)
-	}
-	if topmostMode != "" {
-		cfg.UI.TopmostMode = domain.VisibilityMode(topmostMode)
-	}
-	if widgetSize != "" && widgetSize != cfg.UI.WidgetSize {
-		cfg.UI.WidgetSize = widgetSize
-		switch strings.ToLower(widgetSize) {
-		case "small":
-			cfg.UI.CompactWidth = 380
-			cfg.UI.CompactHeight = 96
-			cfg.UI.CompactExpandedHeight = 180
-		case "large":
-			cfg.UI.CompactWidth = 580
-			cfg.UI.CompactHeight = 118
-			cfg.UI.CompactExpandedHeight = 230
-		default:
-			cfg.UI.WidgetSize = "medium"
-			cfg.UI.CompactWidth = 480
-			cfg.UI.CompactHeight = 106
-			cfg.UI.CompactExpandedHeight = 200
-		}
-	}
-	if logRetentionDays >= 0 {
-		cfg.UI.LogRetentionDays = logRetentionDays
-	}
+	update(&cfg.UI)
 	cfg.UI.AlwaysOnTop = cfg.UI.TopmostMode == domain.VisibilityAlways
 	cfg.UI = safeUI(cfg.UI)
-	if err := config.Save(a.activeProjectRoot(), cfg); err != nil {
+	if err := config.Save(root, cfg); err != nil {
 		return domain.UIConfig{}, err
 	}
 	if err := mgr.UpdateConfig(cfg); err != nil {
@@ -1067,10 +1323,9 @@ func (a *App) SetWindowMode(mode string) error {
 		if requestedMode == "manager_hidden" {
 			runtime.WindowHide(a.ctx)
 		} else {
+			runtime.WindowUnminimise(a.ctx)
+			a.restoreManagerGeometry(ui, bounds)
 			runtime.WindowShow(a.ctx)
-			if previousMode == "compact" || previousMode == "" {
-				runtime.WindowCenter(a.ctx)
-			}
 		}
 	case "setup":
 		bounds := boundsForWindowMode(mode, ui)
@@ -1101,6 +1356,58 @@ func (a *App) SetWindowMode(mode string) error {
 	}
 	runtime.EventsEmit(a.ctx, "testdesk:window-mode", mode)
 	return nil
+}
+
+func (a *App) restoreManagerGeometry(ui domain.UIConfig, bounds windowBounds) {
+	if a.ctx == nil {
+		return
+	}
+	x, y, width, height, ok := nativeManagerGeometry(
+		ui.ManagerX, ui.ManagerY, ui.ManagerWidth, ui.ManagerHeight,
+		bounds.MinWidth, bounds.MinHeight, ui.ManagerPositionSet,
+	)
+	if ok {
+		runtime.WindowSetSize(a.ctx, width, height)
+		runtime.WindowSetPosition(a.ctx, x, y)
+		return
+	}
+
+	// Wails exposes screen sizes but not work-area origins on every platform.
+	// On those platforms accept only geometry that fits the current screen;
+	// otherwise centre, rather than reopening partially off-screen.
+	if ui.ManagerPositionSet && a.managerGeometryVisibleOnScreen(ui.ManagerX, ui.ManagerY, ui.ManagerWidth, ui.ManagerHeight) {
+		runtime.WindowSetSize(a.ctx, ui.ManagerWidth, ui.ManagerHeight)
+		runtime.WindowSetPosition(a.ctx, ui.ManagerX, ui.ManagerY)
+		return
+	}
+	runtime.WindowCenter(a.ctx)
+}
+
+func (a *App) managerGeometryVisibleOnScreen(x int, y int, width int, height int) bool {
+	if a.ctx == nil || x < 0 || y < 0 {
+		return false
+	}
+	screens, err := runtime.ScreenGetAll(a.ctx)
+	if err != nil || len(screens) == 0 {
+		return false
+	}
+	chosen := screens[0]
+	for _, screen := range screens {
+		if screen.IsCurrent {
+			chosen = screen
+			break
+		}
+		if screen.IsPrimary {
+			chosen = screen
+		}
+	}
+	if width > chosen.Width {
+		width = chosen.Width
+	}
+	if height > chosen.Height {
+		height = chosen.Height
+	}
+	return x+width <= chosen.Width && y+height <= chosen.Height
 }
 
 func boundsForWindowMode(mode string, ui domain.UIConfig) windowBounds {
@@ -1199,7 +1506,7 @@ func (a *App) HandleNativeWindowState(active bool) (string, error) {
 		return "", nil
 	}
 	ui := safeUI(a.uiConfig())
-	if ui.WidgetMode == domain.VisibilityOff {
+	if !shouldHandleMinimiseInApp(ui) {
 		return "", nil
 	}
 	runtime.WindowUnminimise(a.ctx)
@@ -1372,6 +1679,9 @@ func (a *App) captureWindowGeometry(mode string) {
 	if a.ctx == nil || (mode != "compact" && mode != "manager") {
 		return
 	}
+	if nativeWindowIsMinimised(a.ctx) {
+		return
+	}
 	mgr := a.manager()
 	root := a.activeProjectRoot()
 	if mgr == nil || root == "" {
@@ -1385,9 +1695,24 @@ func (a *App) captureWindowGeometry(mode string) {
 		cfg.UI.CompactPositionSet = true
 	} else {
 		width, height := runtime.WindowGetSize(a.ctx)
-		if width >= 920 && height >= 560 {
-			cfg.UI.ManagerWidth = width
-			cfg.UI.ManagerHeight = height
+		if width < 920 || height < 560 {
+			return
+		}
+		cfg.UI.ManagerWidth = width
+		cfg.UI.ManagerHeight = height
+		x, y := runtime.WindowGetPosition(a.ctx)
+		if validX, validY, validWidth, validHeight, ok := nativeManagerGeometry(x, y, width, height, 920, 560, true); ok {
+			cfg.UI.ManagerX = validX
+			cfg.UI.ManagerY = validY
+			cfg.UI.ManagerWidth = validWidth
+			cfg.UI.ManagerHeight = validHeight
+			cfg.UI.ManagerPositionSet = true
+		} else if a.managerGeometryVisibleOnScreen(x, y, width, height) {
+			cfg.UI.ManagerX = x
+			cfg.UI.ManagerY = y
+			cfg.UI.ManagerPositionSet = true
+		} else {
+			cfg.UI.ManagerPositionSet = false
 		}
 	}
 	if err := config.Save(root, cfg); err == nil {
@@ -1496,6 +1821,21 @@ func safeUI(ui domain.UIConfig) domain.UIConfig {
 	}
 	if ui.LogRetentionDays <= 0 {
 		ui.LogRetentionDays = 7
+	}
+	if ui.MinimiseToTray == nil {
+		ui.MinimiseToTray = domain.Bool(true)
+	}
+	if ui.ColourFormattedOutput == nil {
+		ui.ColourFormattedOutput = domain.Bool(true)
+	}
+	if ui.LiveOutputHeight == 0 {
+		ui.LiveOutputHeight = domain.DefaultLiveOutputHeight
+	}
+	if ui.LiveOutputHeight < domain.MinLiveOutputHeight {
+		ui.LiveOutputHeight = domain.MinLiveOutputHeight
+	}
+	if ui.LiveOutputHeight > domain.MaxLiveOutputHeight {
+		ui.LiveOutputHeight = domain.MaxLiveOutputHeight
 	}
 	return ui
 }

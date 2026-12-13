@@ -22,7 +22,7 @@ import (
 	"github.com/thecodingrasta/testdesk/internal/mcpbridge"
 )
 
-const version = "1.21b"
+const version = "1.42.0"
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {

@@ -1,5 +1,23 @@
 export namespace agents {
-
+	
+	export class SkillInstallResult {
+	    projectRoot: string;
+	    installedFiles: string[];
+	    updatedFiles: string[];
+	    message: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new SkillInstallResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.projectRoot = source["projectRoot"];
+	        this.installedFiles = source["installedFiles"];
+	        this.updatedFiles = source["updatedFiles"];
+	        this.message = source["message"];
+	    }
+	}
 	export class Workspace {
 	    id: string;
 	    name: string;
@@ -9,15 +27,16 @@ export namespace agents {
 	    detected: boolean;
 	    installed: boolean;
 	    canInstall: boolean;
+	    manualOnly?: boolean;
 	    backupPath?: string;
 	    commandPreview: string[];
 	    manual: string;
 	    notes?: string[];
-
+	
 	    static createFrom(source: any = {}) {
 	        return new Workspace(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -28,6 +47,7 @@ export namespace agents {
 	        this.detected = source["detected"];
 	        this.installed = source["installed"];
 	        this.canInstall = source["canInstall"];
+	        this.manualOnly = source["manualOnly"];
 	        this.backupPath = source["backupPath"];
 	        this.commandPreview = source["commandPreview"];
 	        this.manual = source["manual"];
@@ -38,7 +58,7 @@ export namespace agents {
 }
 
 export namespace desktop {
-
+	
 	export class LoadingState {
 	    active: boolean;
 	    operation: string;
@@ -52,7 +72,7 @@ export namespace desktop {
 	    providerName?: string;
 	    latestTest?: string;
 	    startedAt?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new LoadingState(source);
 	    }
@@ -73,11 +93,31 @@ export namespace desktop {
 	        this.startedAt = source["startedAt"];
 	    }
 	}
+	export class ProjectActivity {
+	    root: string;
+	    name: string;
+	    active: boolean;
+	    selected: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new ProjectActivity(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.root = source["root"];
+	        this.name = source["name"];
+	        this.active = source["active"];
+	        this.selected = source["selected"];
+	    }
+	}
 	export class ProjectEntry {
 	    root: string;
 	    name: string;
 	    active: boolean;
 	    configured: boolean;
+	    configurationState: string;
+	    configurationError?: string;
 	    lastOpened: string;
 	    providerCount: number;
 	    testCount: number;
@@ -92,66 +132,12 @@ export namespace desktop {
 	        this.name = source["name"];
 	        this.active = source["active"];
 	        this.configured = source["configured"];
+	        this.configurationState = source["configurationState"];
+	        this.configurationError = source["configurationError"];
 	        this.lastOpened = source["lastOpened"];
 	        this.providerCount = source["providerCount"];
 	        this.testCount = source["testCount"];
 	    }
-	}
-	export class SetupRequest {
-	    projectRoot: string;
-	    force: boolean;
-	    autoDiscover: boolean;
-	    widgetMode: string;
-	    alwaysOnTop: boolean;
-	    topmostMode: string;
-	
-	    static createFrom(source: any = {}) {
-	        return new SetupRequest(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.projectRoot = source["projectRoot"];
-	        this.force = source["force"];
-	        this.autoDiscover = source["autoDiscover"];
-	        this.widgetMode = source["widgetMode"];
-	        this.alwaysOnTop = source["alwaysOnTop"];
-	        this.topmostMode = source["topmostMode"];
-	    }
-	}
-	export class SetupResponse {
-	    config: domain.ProjectConfig;
-	    snapshot: domain.Snapshot;
-	    discoverWarning?: string;
-	
-	    static createFrom(source: any = {}) {
-	        return new SetupResponse(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.config = this.convertValues(source["config"], domain.ProjectConfig);
-	        this.snapshot = this.convertValues(source["snapshot"], domain.Snapshot);
-	        this.discoverWarning = source["discoverWarning"];
-	    }
-	
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
 	}
 	export class StartupState {
 	    configured: boolean;
@@ -203,24 +189,136 @@ export namespace desktop {
 		    return a;
 		}
 	}
+	export class RegenerateConfigResponse {
+	    outcome: string;
+	    state: string;
+	    backupPath?: string;
+	    warnings?: string[];
+	    startup: StartupState;
+	
+	    static createFrom(source: any = {}) {
+	        return new RegenerateConfigResponse(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.outcome = source["outcome"];
+	        this.state = source["state"];
+	        this.backupPath = source["backupPath"];
+	        this.warnings = source["warnings"];
+	        this.startup = this.convertValues(source["startup"], StartupState);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class SetupRequest {
+	    projectRoot: string;
+	    force: boolean;
+	    autoDiscover: boolean;
+	    widgetMode: string;
+	    alwaysOnTop: boolean;
+	    topmostMode: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new SetupRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.projectRoot = source["projectRoot"];
+	        this.force = source["force"];
+	        this.autoDiscover = source["autoDiscover"];
+	        this.widgetMode = source["widgetMode"];
+	        this.alwaysOnTop = source["alwaysOnTop"];
+	        this.topmostMode = source["topmostMode"];
+	    }
+	}
+	export class SetupResponse {
+	    projectRoot?: string;
+	    config: domain.ProjectConfig;
+	    snapshot: domain.Snapshot;
+	    discoverWarning?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new SetupResponse(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.projectRoot = source["projectRoot"];
+	        this.config = this.convertValues(source["config"], domain.ProjectConfig);
+	        this.snapshot = this.convertValues(source["snapshot"], domain.Snapshot);
+	        this.discoverWarning = source["discoverWarning"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
 	export class WorkspaceResponse {
+	    projectRoot?: string;
+	    warning?: string;
 	    startup: StartupState;
 	    snapshot: domain.Snapshot;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new WorkspaceResponse(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.projectRoot = source["projectRoot"];
+	        this.warning = source["warning"];
 	        this.startup = this.convertValues(source["startup"], StartupState);
 	        this.snapshot = this.convertValues(source["snapshot"], domain.Snapshot);
 	    }
-
-		convertValues(a: any, classs: any): any {
-		    if (!a) return a;
-		    if (a.slice && a.map) return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    if ("object" === typeof a) return new classs(a);
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
 		    return a;
 		}
 	}
@@ -406,9 +504,14 @@ export namespace domain {
 	export class UIConfig {
 	    theme: string;
 	    widgetMode: string;
+	    widgetSize?: string;
 	    alwaysOnTop: boolean;
 	    topmostMode?: string;
 	    startMinimized: boolean;
+	    minimiseToTray?: boolean;
+	    colourFormattedOutput?: boolean;
+	    liveOutputHeight?: number;
+	    liveOutputCollapsed?: boolean;
 	    compactWidth: number;
 	    compactHeight: number;
 	    compactExpandedHeight: number;
@@ -417,6 +520,10 @@ export namespace domain {
 	    compactPositionSet?: boolean;
 	    managerWidth: number;
 	    managerHeight: number;
+	    managerX?: number;
+	    managerY?: number;
+	    managerPositionSet?: boolean;
+	    logRetentionDays?: number;
 	
 	    static createFrom(source: any = {}) {
 	        return new UIConfig(source);
@@ -426,9 +533,14 @@ export namespace domain {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.theme = source["theme"];
 	        this.widgetMode = source["widgetMode"];
+	        this.widgetSize = source["widgetSize"];
 	        this.alwaysOnTop = source["alwaysOnTop"];
 	        this.topmostMode = source["topmostMode"];
 	        this.startMinimized = source["startMinimized"];
+	        this.minimiseToTray = source["minimiseToTray"];
+	        this.colourFormattedOutput = source["colourFormattedOutput"];
+	        this.liveOutputHeight = source["liveOutputHeight"];
+	        this.liveOutputCollapsed = source["liveOutputCollapsed"];
 	        this.compactWidth = source["compactWidth"];
 	        this.compactHeight = source["compactHeight"];
 	        this.compactExpandedHeight = source["compactExpandedHeight"];
@@ -437,6 +549,10 @@ export namespace domain {
 	        this.compactPositionSet = source["compactPositionSet"];
 	        this.managerWidth = source["managerWidth"];
 	        this.managerHeight = source["managerHeight"];
+	        this.managerX = source["managerX"];
+	        this.managerY = source["managerY"];
+	        this.managerPositionSet = source["managerPositionSet"];
+	        this.logRetentionDays = source["logRetentionDays"];
 	    }
 	}
 	export class ProjectConfig {
@@ -488,6 +604,7 @@ export namespace domain {
 	    testId?: string;
 	    testName: string;
 	    commandPreview: string;
+	    warnings?: string[];
 	    status: string;
 	    // Go type: time
 	    startedAt?: any;
@@ -511,6 +628,7 @@ export namespace domain {
 	        this.testId = source["testId"];
 	        this.testName = source["testName"];
 	        this.commandPreview = source["commandPreview"];
+	        this.warnings = source["warnings"];
 	        this.status = source["status"];
 	        this.startedAt = this.convertValues(source["startedAt"], null);
 	        this.finishedAt = this.convertValues(source["finishedAt"], null);
@@ -606,8 +724,15 @@ export namespace domain {
 	    name: string;
 	    fullName: string;
 	    selector: string;
+	    goPackage?: string;
 	    jestProject?: string;
 	    vitestProject?: string;
+	    cargoPackage?: string;
+	    cargoTargetKind?: string;
+	    cargoTargetName?: string;
+	    dotNetFilterProperty?: string;
+	    dotNetProject?: string;
+	    dotNetNUnitLegacy?: boolean;
 	    file?: string;
 	    line?: number;
 	    layer?: string;
@@ -633,8 +758,15 @@ export namespace domain {
 	        this.name = source["name"];
 	        this.fullName = source["fullName"];
 	        this.selector = source["selector"];
+	        this.goPackage = source["goPackage"];
 	        this.jestProject = source["jestProject"];
 	        this.vitestProject = source["vitestProject"];
+	        this.cargoPackage = source["cargoPackage"];
+	        this.cargoTargetKind = source["cargoTargetKind"];
+	        this.cargoTargetName = source["cargoTargetName"];
+	        this.dotNetFilterProperty = source["dotNetFilterProperty"];
+	        this.dotNetProject = source["dotNetProject"];
+	        this.dotNetNUnitLegacy = source["dotNetNUnitLegacy"];
 	        this.file = source["file"];
 	        this.line = source["line"];
 	        this.layer = source["layer"];
@@ -671,6 +803,8 @@ export namespace domain {
 	    testCount: number;
 	    queuedCount: number;
 	    paused: boolean;
+	    discoveryState?: string;
+	    discoveryError?: string;
 	    running?: Run;
 	    recentRuns: Run[];
 	    tests?: TestCase[];
@@ -689,6 +823,8 @@ export namespace domain {
 	        this.testCount = source["testCount"];
 	        this.queuedCount = source["queuedCount"];
 	        this.paused = source["paused"];
+	        this.discoveryState = source["discoveryState"];
+	        this.discoveryError = source["discoveryError"];
 	        this.running = this.convertValues(source["running"], Run);
 	        this.recentRuns = this.convertValues(source["recentRuns"], Run);
 	        this.tests = this.convertValues(source["tests"], TestCase);
@@ -790,3 +926,4 @@ export namespace manager {
 	}
 
 }
+

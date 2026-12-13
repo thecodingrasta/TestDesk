@@ -22,7 +22,7 @@ When using `testdesk-cli mcp`, keep `testdesk-cli` alongside the desktop executa
 
 ## No tests, ambiguous selection, or `unknown` results
 
-Check provider commands in `testdesk.json` and run **Refresh Discovery** after upgrading TestDesk. Make sure the project's underlying test runner and any required reporter package (such as `jest-junit`) are installed.
+Check provider commands in `testdesk.json` and run **Refresh Discovery** after upgrading TestDesk. If the Projects screen reports **missing config** or **corrupt config**, use **Regenerate Configuration**. Missing files are recreated from provider detection; corrupt files require confirmation and are saved as `testdesk.json.corrupt-<timestamp>.bak` before replacement. An inaccessible directory or permission error is reported without writing.
 
 Always prefer catalog IDs over bare names when running single cases. Missing, malformed, or ambiguous result reports never produce a passing outcome; TestDesk keeps unmatched items as `unknown`. See [provider limits](PROVIDERS.md).
 
@@ -41,6 +41,10 @@ Restore the timestamped `.testdesk-backup-*` config or skill file created next t
 ## Compact widget window or position looks wrong
 
 Open **Settings**, **General** tab, and click **Reset to Bottom Left** to restore the widget cleanly onto the primary monitor's bottom-left work area. Look under **Compact mode** if the widget is hidden when idle (`Auto` shows it only while tests are running or the manager is minimised).
+
+## Test Manager minimises to the tray when you want the taskbar
+
+**Settings**, **General**, **Minimise to system tray** controls only Test Manager minimise behaviour and is enabled by default. Turn it off to minimise normally to the OS taskbar. This is separate from the tray icon's visibility, which the operating system controls, and from **Compact mode**, which controls the floating widget.
 
 ## Find logs and diagnostics from a failed run
 

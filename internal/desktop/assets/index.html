@@ -114,11 +114,10 @@
           <div id="activeRunPane" class="run-tab-pane active" role="tabpanel" aria-labelledby="activeRunTabBtn">
             <div class="section-head"><h2>Active run</h2></div>
             <div id="runPanel" class="run-panel empty">No active run.</div>
-            <div class="section-head log-head">
-              <div class="log-title-wrap"><h2>Output</h2><span id="logSourceBadge" class="subtle"></span></div>
-              <div class="log-head-actions"><button id="returnLiveOutputBtn" class="button ghost hidden">View Active Run</button><button id="copyOutputBtn" class="button ghost">Copy Output</button></div>
+            <div class="section-head run-details-heading">
+              <div><h2>Run details</h2><span id="runDetailsContext" class="subtle"></span></div>
             </div>
-            <pre id="logOutput" class="log-output" tabindex="-1">No output yet.</pre>
+            <div id="runDetailsPanel" class="run-details-panel empty">No run details yet. Start a run to see its execution plan.</div>
           </div>
           <div id="recentRunsPane" class="run-tab-pane hidden" role="tabpanel" aria-labelledby="recentRunsTabBtn">
             <div class="section-head"><div><h2>Recent runs</h2><span class="subtle">Select a run to load its captured output.</span></div></div>
@@ -130,6 +129,25 @@
           <div class="tests-head"><div><h2>Tests by provider</h2><span id="listHint" class="subtle">Select a test or expand details</span></div><div><button id="toggleAllProvidersBtn" class="button ghost">Collapse All</button></div></div>
           <div id="catalogLoader" class="catalog-loader hidden" role="status" aria-live="polite"><span class="spinner" aria-hidden="true"></span><strong id="catalogLoaderLabel">Loading tests…</strong></div>
           <div id="testGroups" class="test-groups"></div>
+          <section id="liveOutputPanel" class="live-output-panel hidden" aria-label="Live test output">
+            <div class="live-output-head">
+              <button id="liveOutputToggle" class="live-output-toggle" type="button" aria-expanded="true" aria-controls="liveOutputBody">
+                <span id="liveOutputToggleIcon" aria-hidden="true">▼</span>
+                <strong id="liveOutputTitle">Live output</strong>
+              </button>
+              <span id="liveOutputMeta" class="subtle">Following the active run</span>
+              <div class="log-head-actions">
+                <button id="returnLiveOutputBtn" class="button ghost hidden" type="button">View Active Run</button>
+                <button id="copyLiveOutputBtn" class="button ghost" type="button">Copy Output</button>
+              </div>
+            </div>
+            <div id="liveOutputResizer" class="resizer-vertical" role="separator" tabindex="0" aria-orientation="horizontal" aria-label="Resize live output panel" aria-valuemin="140" aria-valuemax="720" aria-valuenow="280"></div>
+            <div id="liveOutputBody" class="live-output-body">
+              <div id="liveLogHost" class="log-host">
+                <pre id="logOutput" class="log-output" tabindex="-1">No output yet.</pre>
+              </div>
+            </div>
+          </section>
         </section>
       </section>
       <footer>Made with ♥ by <a href="https://utilovate.com" target="_blank" rel="noopener noreferrer">Utilovate</a></footer>
@@ -150,10 +168,17 @@
               <div class="preference-grid">
                 <label>Widget size<select id="widgetSizeSelect"><option value="small">Small (380px HUD)</option><option value="medium">Medium (480px balanced)</option><option value="large">Large (580px spacious)</option></select></label>
                 <label>Compact mode<select id="widgetModeSelect"><option value="when_active">Auto (show on run / minimise)</option><option value="always">Always visible</option><option value="off">Off / manual only (tray only)</option></select></label>
-                <label>Pin to top<select id="topmostModeSelect"><option value="always">Always on top</option><option value="when_active">While running tests only</option><option value="off">Off (normal window)</option></select></label>
+                <div class="preference-field pin-preference">
+                  <label for="topmostModeSelect">Pin to top</label>
+                  <div class="pin-control-row">
+                    <select id="topmostModeSelect"><option value="always">Always on top</option><option value="when_active">While running tests only</option><option value="off">Off (normal window)</option></select>
+                    <button id="resetWidgetBtn" class="button ghost" type="button">Reset Position</button>
+                  </div>
+                </div>
                 <label>Log & output retention<select id="logRetentionSelect"><option value="1">1 day</option><option value="3">3 days</option><option value="7">7 days (default)</option><option value="14">14 days</option><option value="30">30 days</option><option value="0">Keep indefinitely</option></select></label>
+                <label class="checkbox-line preference-toggle"><input id="minimiseToTrayToggle" type="checkbox" /><span>Minimise to system tray</span></label>
+                <label class="checkbox-line preference-toggle"><input id="colourOutputToggle" type="checkbox" /><span>Colour-formatted test output</span></label>
               </div>
-              <div class="detail-actions"><button id="resetWidgetBtn" class="button ghost">Reset to Bottom Left</button></div>
               <div id="widgetSettingsStatus" class="hint" role="status"></div>
             </div>
             <div class="panel settings-card">

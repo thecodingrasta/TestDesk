@@ -23,7 +23,7 @@ TestDesk runs the test tools already installed on your machine (Go, .NET, Vitest
 
 ## Download and run
 
-Grab a prebuilt binary from [GitHub Releases](https://github.com/thecodingrasta/TestDesk/releases). No Go toolchain or build steps are needed. (Wait for a published release tag or check GitHub Actions workflow artifacts on `main` if no public release is listed yet.)
+Grab the latest published build from [GitHub Releases](https://github.com/thecodingrasta/TestDesk/releases/latest). No Go toolchain or build steps are needed. The release page lists the current version and all platform assets; older versions remain available under [all releases](https://github.com/thecodingrasta/TestDesk/releases).
 
 | Platform | CPU | Desktop app (single file) | Optional CLI | Full package (with licence texts) |
 | --- | --- | --- | --- | --- |
@@ -115,11 +115,15 @@ shasum -a 256 -c SHA256SUMS --ignore-missing
 1. Open **TestDesk**. On first launch, choose a folder on the **Projects** screen (or click **Add Project** later from the top bar).
 2. Click **Preview Detection** to confirm the detected test providers, keep **Discover tests immediately** checked, and click **Add Project**.
 3. Filter tests in the manager by search query, provider, layer, module, status, or tags. Check individual tests or click **Run Provider** / **Run Selected**.
-4. Watch live progress and captured stdout/stderr in the **Output** pane. Click **Recent Runs** to inspect earlier logs, **Rerun Failed** to re-test only failures, or **Copy Diagnostics** for a bounded report.
+4. Watch live progress and captured stdout/stderr. The **Active Run** panel now shows run timing, the current command and upcoming tests, while the **Live output** panel stays below the test list: collapse it when you need the list back, drag its top edge to resize, and keep reading earlier output without being pulled to the bottom. Selecting a run in **Recent Runs** shows its saved output in the same panel with clear **Live**, **Latest**, or **Saved** attribution. Use **Rerun Failed** to re-test only failures, or **Copy Diagnostics** for a bounded report.
 5. Open **Settings**, **General** tab to tune the compact controller:
    - **Compact mode:** defaults to **Auto (show on run / minimise)** (`when_active`), or choose **Always visible** or **Off / manual only (tray only)**.
    - **Widget size:** **Small (380px HUD)**, **Medium (480px balanced)** (default), or **Large (580px spacious)**.
-   - **Pin to top:** keep the controller above other windows **Always on top**, **While running tests only**, or **Off**.
+   - **Pin to top:** keep the controller above other windows **Always on top**, **While running tests only**, or **Off**. Use **Reset Position** beside the selector to move the compact controller back to the bottom-left of the current work area.
+   - **Minimise to system tray:** enabled by default. Turn it off to use normal taskbar minimise behaviour.
+   - **Colour-formatted test output:** enabled by default. Passed lines are green, failed lines red, and raw output remains available for copying and export.
+
+If a registered project is missing `testdesk.json`, or the file cannot be parsed, the **Projects** screen shows its state and a **Regenerate Configuration** action. Missing files are regenerated from provider detection; corrupt files require explicit confirmation and are preserved as a timestamped backup.
 
 More detail on every screen and keyboard shortcut is in the [quickstart](docs/QUICKSTART.md) and [configuration guide](docs/CONFIGURATION.md).
 
@@ -130,8 +134,8 @@ More detail on every screen and keyboard shortcut is in the [quickstart](docs/QU
 Select any screenshot to view it at full size. All images are rendered from sample data; [how they are captured](docs/SCREENSHOTS.md) explains the harness.
 
 <p align="center">
-  <a href="docs/assets/screenshots/manager-overview.png"><img src="docs/assets/screenshots/manager-overview.png" alt="Main TestDesk manager showing providers on the right, filters across the top, and the Active Run status and live output inspector on the left" width="100%"></a>
-  <br><sub><strong>Main manager.</strong> Filter by provider, layer, module, or status, resize the inspector, and monitor live run output beside test cases.</sub>
+  <a href="docs/assets/screenshots/manager-live-output.png"><img src="docs/assets/screenshots/manager-live-output.png" alt="Main TestDesk manager showing run details, current command and upcoming tests beside a resizable colour-formatted live output panel below the test list" width="100%"></a>
+  <br><sub><strong>Main manager.</strong> Filter by provider, layer, module, or status, resize the inspector, and monitor run details and colour-formatted live output below the test list while a run is active.</sub>
 </p>
 
 <table>
@@ -157,8 +161,8 @@ Select any screenshot to view it at full size. All images are rendered from samp
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <a href="docs/assets/screenshots/settings-general.png"><img src="docs/assets/screenshots/settings-general.png" alt="Settings General tab showing Compact controller preferences, log retention, Reset to Bottom Left, and Current workspace facts" width="100%"></a>
-      <br><sub><strong>General settings.</strong> Choose compact widget size, auto-show behavior, pinning, and log retention, or reset widget position.</sub>
+      <a href="docs/assets/screenshots/settings-general.png"><img src="docs/assets/screenshots/settings-general.png" alt="Settings General tab showing Compact controller preferences, styled checkboxes, log retention, Reset Position beside Pin to top, and Current workspace facts" width="100%"></a>
+      <br><sub><strong>General settings.</strong> Choose compact widget size, auto-show behavior, pinning, and log retention, with <strong>Reset Position</strong> beside the pin selector and clearly styled toggles.</sub>
     </td>
     <td width="50%" valign="top">
       <a href="docs/assets/screenshots/settings-agent-integrations.png"><img src="docs/assets/screenshots/settings-agent-integrations.png" alt="Settings Agent Integrations tab listing Agent Skills installation, detected AI workspaces, and manual Codex TOML MCP snippet" width="100%"></a>

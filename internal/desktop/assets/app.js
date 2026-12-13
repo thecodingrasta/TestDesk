@@ -260,7 +260,7 @@ function currentElapsed(item) {
 }
 
 function activeRunId() {
-  return selectedRunId || snapshot?.running?.id || snapshot?.recentRuns?.[0]?.id || '';
+  return runForOutput()?.id || '';
 }
 
 let wasRunning = false;
@@ -504,23 +504,32 @@ function renderProjectList(projects) {
     list.innerHTML = '<div class="empty">No projects added yet.</div>';
     return;
   }
-  list.innerHTML = projects.map(project => `
+  list.innerHTML = projects.map(project => {
+    const state = project.configurationState || (project.configured ? 'valid' : 'missing');
+    const stateLabels = { valid: 'configured', missing: 'missing config', corrupt: 'corrupt config', inaccessible: 'inaccessible' };
+    const statusLabel = stateLabels[state] || 'missing config';
+    const canRecover = state === 'missing' || state === 'corrupt';
+    return `
     <div class="project-item ${project.active ? 'active' : ''}">
       <div>
         <strong>${escapeHtml(project.name || project.root)}</strong>
-        <small>${escapeHtml(project.root)}${project.configured ? '' : '  /  missing config'}</small>
+        <small>${escapeHtml(project.root)}${state === 'valid' ? '' : `  /  ${statusLabel}`}</small>
         <small>${count(project.providerCount, 'provider')} / ${count(project.testCount, 'test')} / opened ${escapeHtml(formatDate(project.lastOpened))}</small>
+        ${project.configurationError ? `<small class="project-config-error">${escapeHtml(project.configurationError)}</small>` : ''}
       </div>
       <div class="project-actions">
-        ${project.active ? '<span class="pill passed" aria-label="Currently active project">Active</span>' : `<button class="button" data-switch-project="${escapeAttr(project.root)}" ${project.configured ? '' : 'disabled'}>Switch</button>`}
-        <button class="button ghost" data-refresh-project="${escapeAttr(project.root)}" ${project.configured ? '' : 'disabled'}>Refresh</button>
+        ${project.active ? '<span class="pill passed" aria-label="Currently active project">Active</span>' : `<button class="button" data-switch-project="${escapeAttr(project.root)}" ${state === 'valid' ? '' : 'disabled'}>Switch</button>`}
+        ${canRecover ? `<button class="button primary" data-regenerate-project="${escapeAttr(project.root)}" data-config-state="${escapeAttr(state)}">Regenerate Configuration</button>` : ''}
+        <button class="button ghost" data-refresh-project="${escapeAttr(project.root)}" ${state === 'valid' ? '' : 'disabled'}>Refresh</button>
         <button class="button ghost" data-rename-project="${escapeAttr(project.root)}" data-project-name="${escapeAttr(project.name || project.root)}">Rename</button>
         <button class="button ghost" data-forget-project="${escapeAttr(project.root)}">Forget</button>
       </div>
     </div>
-  `).join('');
+  `;
+  }).join('');
   list.querySelectorAll('[data-switch-project]').forEach(button => button.addEventListener('click', () => switchProject(button.dataset.switchProject)));
   list.querySelectorAll('[data-refresh-project]').forEach(button => button.addEventListener('click', () => refreshProject(button.dataset.refreshProject, button)));
+  list.querySelectorAll('[data-regenerate-project]').forEach(button => button.addEventListener('click', () => regenerateProjectConfig(button.dataset.regenerateProject, button.dataset.configState, button)));
   list.querySelectorAll('[data-rename-project]').forEach(button => button.addEventListener('click', () => renameProject(button.dataset.renameProject, button.dataset.projectName)));
   list.querySelectorAll('[data-forget-project]').forEach(button => button.addEventListener('click', () => forgetProject(button.dataset.forgetProject)));
 }
@@ -533,6 +542,7 @@ function renderDetectedProviders(providers) {
 
 let lastProjectSelectKey = '';
 let lastRunPanelKey = '';
+let lastRunDetailsKey = '';
 let lastRecentRunsKey = '';
 
 function ensureManagerBounds() {
@@ -574,6 +584,7 @@ function renderManager() {
   if (Array.isArray(snapshot?.tests)) catalogueTests = snapshot.tests;
   renderProjectSelect(startupState?.projects || []);
   renderRunPanel();
+  renderRunDetails();
   renderRecent(recent);
   updateFilterOptions(catalogueTests);
   renderTests(filterCatalogue(catalogueTests));
@@ -646,6 +657,86 @@ function renderRunPanel() {
       await refresh(true);
     } catch (error) { showToast(error.message || String(error)); }
   }));
+}
+
+function runDetailsItem(run) {
+  if (!run || !Array.isArray(run.items) || !run.items.length) return null;
+  const index = Number(run.currentIndex);
+  if (!Number.isInteger(index) || index < 0 || index >= run.items.length) return null;
+  return run.items[index];
+}
+
+function renderRunDetails() {
+  const panel = $('runDetailsPanel');
+  if (!panel) return;
+  const run = runForOutput();
+  if (!run) {
+    if (lastRunDetailsKey !== 'empty') {
+      lastRunDetailsKey = 'empty';
+      panel.className = 'run-details-panel empty';
+      panel.textContent = 'No run details yet. Start a run to see its execution plan.';
+      if ($('runDetailsContext')) $('runDetailsContext').textContent = '';
+    }
+    return;
+  }
+
+  const isLive = snapshot?.running?.id === run.id;
+  const item = isLive ? currentItem() : runDetailsItem(run);
+  const progress = workItemProgress(run);
+  const completed = progress?.completed ?? (Number(run.passed || 0) + Number(run.failed || 0) + Number(run.skipped || 0) + Number(run.cancelled || 0));
+  const total = Number(run.total) || (Array.isArray(run.items) ? run.items.length : 0);
+  const remaining = Math.max(0, total - completed);
+  const started = run.startedAt || run.createdAt;
+  const startMs = started ? new Date(started).getTime() : Number.NaN;
+  const endMs = run.finishedAt ? new Date(run.finishedAt).getTime() : Date.now();
+  const elapsedMs = Number.isFinite(startMs) && Number.isFinite(endMs) ? Math.max(0, endMs - startMs) : 0;
+  const currentIndex = Number(run.currentIndex);
+  const upcoming = isLive && Array.isArray(run.items)
+    ? run.items.slice(Number.isInteger(currentIndex) && currentIndex >= 0 ? currentIndex + 1 : 0)
+      .filter(candidate => candidate.status === 'queued')
+      .slice(0, 4)
+    : [];
+  const command = item?.commandPreview || '';
+  const status = isLive && snapshot?.paused ? 'paused' : run.status;
+  const context = isLive ? `Active · ${run.id}` : `${formatStatus(status)} · ${run.id}`;
+  const key = JSON.stringify({
+    id: run.id,
+    status,
+    paused: snapshot?.paused,
+    currentIndex,
+    completed,
+    total,
+    started,
+    finished: Boolean(run.finishedAt),
+    upcoming: upcoming.map(candidate => candidate.id),
+    command,
+  });
+  if ($('runDetailsContext')) $('runDetailsContext').textContent = context;
+  if (key === lastRunDetailsKey) {
+    if ($('runDetailsElapsed')) $('runDetailsElapsed').textContent = formatMs(elapsedMs);
+    return;
+  }
+  lastRunDetailsKey = key;
+
+  panel.className = 'run-details-panel';
+  panel.innerHTML = `
+    <dl class="run-detail-grid">
+      <div><dt>Status</dt><dd>${escapeHtml(formatStatus(status))}</dd></div>
+      <div><dt>Started</dt><dd>${escapeHtml(formatDate(started))}</dd></div>
+      <div><dt>${run.finishedAt ? 'Duration' : 'Elapsed'}</dt><dd id="runDetailsElapsed">${escapeHtml(formatMs(elapsedMs))}</dd></div>
+      <div><dt>Completed</dt><dd>${completed}/${total || '—'}</dd></div>
+    </dl>
+    ${command ? `<div class="run-command">
+      <div class="run-command-head"><span>${isLive ? 'Current command' : 'Last command'}</span><button id="copyRunCommandBtn" class="button ghost" type="button" data-copy-run-command>Copy</button></div>
+      <code title="${escapeAttr(command)}">${escapeHtml(command)}</code>
+    </div>` : ''}
+    <div class="run-up-next">
+      <div class="run-up-next-head"><strong>${isLive ? 'Up next' : 'Run result'}</strong><span class="subtle">${count(remaining, 'work item')} remaining</span></div>
+      ${upcoming.length
+        ? `<ol>${upcoming.map(candidate => `<li><span title="${escapeAttr(candidate.testName || candidate.testId || '')}">${escapeHtml(candidate.testName || candidate.testId || 'Queued test')}</span><small>${escapeHtml(candidate.providerName || candidate.providerId || '')}</small></li>`).join('')}</ol>`
+        : `<p class="subtle">${isLive ? 'No further tests are queued.' : 'All queued work for this run has finished.'}</p>`}
+    </div>
+  `;
 }
 
 function renderRecent(runs) {
@@ -967,6 +1058,8 @@ async function renderSettings() {
   $('widgetModeSelect').value = ui.widgetMode || 'when_active';
   $('topmostModeSelect').value = ui.topmostMode || (ui.alwaysOnTop === false ? 'off' : 'always');
   if ($('logRetentionSelect')) $('logRetentionSelect').value = String(ui.logRetentionDays ?? 7);
+  if ($('minimiseToTrayToggle')) $('minimiseToTrayToggle').checked = ui.minimiseToTray !== false;
+  if ($('colourOutputToggle')) $('colourOutputToggle').checked = ui.colourFormattedOutput !== false;
   $('settingsProjectName').textContent = startupState?.projectName || 'No active project';
   $('settingsProjectPath').textContent = startupState?.projectRoot || '—';
   $('settingsConfigPath').textContent = startupState?.configPath || '—';
@@ -1082,31 +1175,51 @@ function splitCSV(value) {
   return String(value || '').split(',').map(part => part.trim()).filter(Boolean);
 }
 
-function formatLog(raw) {
-  if (!raw || typeof raw !== 'string') return 'No captured output yet.';
-  const lines = raw.split('\n');
-  const formatted = [];
-  for (const line of lines) {
+function logEntryTone(text, providerKind = '') {
+  const value = String(text || '').trim();
+  if (!value) return '';
+  const kind = String(providerKind || '').toLowerCase();
+  const hasFailureCount = /\b([1-9]\d*)\s+failed\b/i.test(value);
+  const hasFailure = /^(?:---\s*)?(?:\[?FAIL(?:ED)?\]?|FAIL(?:ED)?\b|✗|×|✕|✖|not ok\b|Error:|ERROR\b|Failed\b|Failed!)/.test(value);
+  if (hasFailure || hasFailureCount) return 'fail';
+  if (/^(?:---\s*)?(?:\[?PASS(?:ED)?\]?|PASS(?:ED)?\b|✓|✔|√|ok\b|Passed\b|Passed!)/.test(value)) return 'pass';
+  if (/^(?:---\s*)?(?:\[?SKIP(?:PED)?\]?|SKIP(?:PED)?\b|Skipped\b|↷)/.test(value)) return 'skip';
+  if (kind === 'go-test' && /^ok\s/.test(value)) return 'pass';
+  return '';
+}
+
+function logEntries(raw) {
+  if (!raw || typeof raw !== 'string') return [{ text: 'No captured output yet.', tone: '' }];
+  const entries = [];
+  for (const line of raw.split('\n')) {
     const trimmed = line.trim();
     if (!trimmed) continue;
     if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
       try {
         const obj = JSON.parse(trimmed);
         if (obj.Output !== undefined) {
-          const out = obj.Output.replace(/\r?\n$/, '');
-          if (out.trim()) formatted.push(out);
+          const out = String(obj.Output).replace(/\r?\n$/, '');
+          if (out.trim()) entries.push({ text: out, tone: logEntryTone(out, 'go-test') });
           continue;
-        } else if (obj.Action && obj.Test) {
+        }
+        if (obj.Action && obj.Test) {
           if (obj.Action === 'pass' || obj.Action === 'fail' || obj.Action === 'skip') {
-            formatted.push(`[${obj.Action.toUpperCase()}] ${obj.Test}`);
+            const label = obj.Action.toUpperCase();
+            entries.push({ text: `[${label}] ${obj.Test}`, tone: obj.Action === 'pass' ? 'pass' : obj.Action === 'fail' ? 'fail' : 'skip' });
             continue;
           }
         }
-      } catch (_) {}
+      } catch (_) {
+        // Non-JSON output is rendered verbatim; raw diagnostics are retained.
+      }
     }
-    formatted.push(line);
+    entries.push({ text: line, tone: logEntryTone(line, snapshot?.running?.items?.[snapshot?.running?.currentIndex]?.providerKind) });
   }
-  return formatted.length > 0 ? formatted.join('\n') : 'No captured output yet.';
+  return entries.length ? entries : [{ text: 'No captured output yet.', tone: '' }];
+}
+
+function formatLog(raw) {
+  return logEntries(raw).map(entry => entry.text).join('\n') || 'No captured output yet.';
 }
 
 async function refresh(includeTests = false) {
@@ -1205,50 +1318,157 @@ function debounce(fn, ms) {
 }
 
 function renderLogAttribution() {
-  const badge = $('logSourceBadge');
+  const meta = $('liveOutputMeta');
   const returnBtn = $('returnLiveOutputBtn');
-  if (!badge || !returnBtn) return;
+  if (!meta || !returnBtn) return;
+  updateLiveOutputPresentation();
+  const run = runForOutput();
   const liveId = snapshot?.running?.id || '';
   const latestId = snapshot?.recentRuns?.[0]?.id || '';
-  const viewedId = activeRunId();
-  if (!viewedId) {
-    badge.textContent = '';
+  if (!run) {
+    meta.textContent = 'No run output';
+    if ($('liveOutputTitle')) $('liveOutputTitle').textContent = 'Run output';
     returnBtn.classList.add('hidden');
     return;
   }
-  const viewingLive = Boolean(liveId && viewedId === liveId);
-  const viewingLatest = Boolean(!liveId && viewedId === latestId);
+  const viewingLive = Boolean(liveId && run.id === liveId);
+  if ($('liveOutputTitle')) $('liveOutputTitle').textContent = viewingLive ? 'Live output' : 'Run output';
   if (viewingLive) {
-    badge.textContent = `Live · ${viewedId}`;
+    meta.textContent = `Live · ${run.id}`;
     returnBtn.classList.add('hidden');
-  } else {
-    const runObj = [snapshot?.running, ...(snapshot?.recentRuns || [])].find(r => r && r.id === viewedId);
-    const statusText = runObj ? ` (${formatStatus(runObj.status)})` : '';
-    badge.textContent = `Saved · ${viewedId}${statusText}`;
-    returnBtn.classList.toggle('hidden', viewingLatest || (!liveId && !latestId));
+    return;
   }
+  const statusText = run.status ? ` (${formatStatus(run.status)})` : '';
+  const label = !liveId && run.id === latestId ? 'Latest' : 'Saved';
+  meta.textContent = `${label} · ${run.id}${statusText}`;
+  returnBtn.textContent = liveId ? 'View Active Run' : 'View Latest Run';
+  returnBtn.classList.toggle('hidden', !liveId && run.id === latestId);
+}
+
+let lastRenderedLogKey = '';
+let logFollowTail = true;
+let liveOutputRunId = '';
+let lastRenderedRaw = '';
+let lastRenderedRun = '';
+let lastRenderedColour = true;
+
+function runForOutput() {
+  const live = snapshot?.running || null;
+  if (live?.id && live.id !== liveOutputRunId) {
+    liveOutputRunId = live.id;
+    if (selectedRunId && selectedRunId !== live.id) selectedRunId = live.id;
+  }
+  const recent = Array.isArray(snapshot?.recentRuns) ? snapshot.recentRuns : [];
+  if (selectedRunId) {
+    const selected = [live, ...recent].find(run => run?.id === selectedRunId);
+    if (selected) return selected;
+  }
+  return live || recent[0] || null;
+}
+
+function liveOutputPinned() {
+  const run = runForOutput();
+  if (!run || !snapshot?.running || run.id !== snapshot.running.id) return false;
+  return !['passed', 'failed', 'skipped', 'cancelled', 'timed_out', 'unknown'].includes(run.status);
+}
+
+function clampLiveOutputHeight(value) {
+  const preferred = Number(value) || 220;
+  const panel = document.querySelector('.tests.panel');
+  const available = Math.max(140, (panel?.clientHeight || 600) - 180);
+  return Math.max(140, Math.min(720, available, preferred));
+}
+
+function applyLiveOutputLayout() {
+  const panel = $('liveOutputPanel');
+  if (!panel) return;
+  const ui = startupState?.ui || {};
+  const height = clampLiveOutputHeight(ui.liveOutputHeight);
+  const collapsed = Boolean(ui.liveOutputCollapsed);
+  document.documentElement.style.setProperty('--live-output-height', `${height}px`);
+  panel.classList.toggle('collapsed', collapsed);
+  $('liveOutputToggle')?.setAttribute('aria-expanded', String(!collapsed));
+  if ($('liveOutputToggleIcon')) $('liveOutputToggleIcon').textContent = collapsed ? '▶' : '▼';
+  if ($('liveOutputResizer')) $('liveOutputResizer').setAttribute('aria-valuenow', String(height));
+}
+
+function updateLiveOutputPresentation() {
+  const panel = $('liveOutputPanel');
+  if (!panel) return;
+  panel.classList.toggle('hidden', !runForOutput());
+  applyLiveOutputLayout();
+}
+
+function appendLogEntries(entries) {
+  const output = $('logOutput');
+  if (!output || !entries.length) return;
+  const fragment = document.createDocumentFragment();
+  for (const entry of entries) {
+    const line = document.createElement('span');
+    line.className = entry.tone ? `log-line ${entry.tone}` : 'log-line';
+    line.textContent = entry.text;
+    fragment.appendChild(line);
+  }
+  output.appendChild(fragment);
+}
+
+function renderLog(force = false) {
+  const output = $('logOutput');
+  if (!output) return;
+  const raw = lastDiagnostics?.log || '';
+  const runId = activeRunId();
+  const colour = startupState?.ui?.colourFormattedOutput !== false;
+  const key = `${runId}|${raw.length}|${raw.slice(-96)}|${colour}|${liveOutputPinned()}`;
+  if (!force && key === lastRenderedLogKey) return;
+  const runChanged = runId !== lastRenderedRun;
+  if (runChanged) logFollowTail = true;
+  const previousTop = output.scrollTop;
+  lastRenderedLogKey = key;
+
+  // Append-only updates avoid rebuilding thousands of DOM nodes for the common
+  // case where a live log grows by complete lines.
+  const appendOnly = runId === lastRenderedRun
+    && colour === lastRenderedColour
+    && lastRenderedRaw.endsWith('\n')
+    && raw.startsWith(lastRenderedRaw);
+  if (appendOnly) {
+    const suffix = raw.slice(lastRenderedRaw.length);
+    appendLogEntries(colour ? logEntries(suffix) : [{ text: formatLog(suffix), tone: '' }]);
+  } else {
+    const entries = colour ? logEntries(raw) : [{ text: formatLog(raw), tone: '' }];
+    const fragment = document.createDocumentFragment();
+    for (const entry of entries) {
+      const line = document.createElement('span');
+      line.className = entry.tone ? `log-line ${entry.tone}` : 'log-line';
+      line.textContent = entry.text;
+      fragment.appendChild(line);
+    }
+    output.replaceChildren(fragment);
+  }
+  lastRenderedRaw = raw;
+  lastRenderedRun = runId;
+  lastRenderedColour = colour;
+  output.scrollTop = logFollowTail ? output.scrollHeight : output.scrollTop;
 }
 
 async function refreshLog(force = false) {
   if (logRefreshInFlight) return;
   if (mode !== 'manager' && !force) return;
   renderLogAttribution();
+  updateLiveOutputPresentation();
   const runId = activeRunId();
   if (!runId) {
-    if ($('logOutput').textContent !== 'No output yet.' && !lastDiagnostics?.log) {
-      $('logOutput').textContent = 'No output yet.';
-    }
+    lastDiagnostics = null;
+    lastRenderedLogKey = '';
+    $('logOutput').textContent = 'No output yet.';
     return;
   }
   logRefreshInFlight = true;
   try {
     lastDiagnostics = await call('Diagnostics', runId, 48000);
-    const log = lastDiagnostics?.log || '';
-    const output = $('logOutput');
-    const followingTail = output.scrollTop + output.clientHeight >= output.scrollHeight - 12;
-    output.textContent = formatLog(log);
-    if (followingTail) output.scrollTop = output.scrollHeight;
+    renderLog(force);
   } catch (error) {
+    lastRenderedLogKey = `error|${error.message || error}`;
     $('logOutput').textContent = error.message || String(error);
   } finally {
     logRefreshInFlight = false;
@@ -1267,7 +1487,7 @@ async function copyDiagnostics() {
 async function copyOutput() {
   if (!lastDiagnostics) await refreshLog(true);
   await copyText(lastDiagnostics?.log || $('logOutput').textContent || '');
-  flashButton('copyOutputBtn', 'Copied');
+  flashButton('copyLiveOutputBtn', 'Copied');
   showToast('Output copied to the clipboard.');
 }
 
@@ -1321,10 +1541,25 @@ async function previewProject() {
 }
 
 async function chooseProject() {
-  const chosen = await call('ChooseProject');
-  if (!chosen) return;
-  $('projectPathInput').value = chosen;
-  await previewProject();
+  const button = $('chooseProjectBtn');
+  const original = button?.textContent || 'Choose…';
+  if (button) {
+    button.disabled = true;
+    button.textContent = 'Opening…';
+  }
+  try {
+    const chosen = await call('ChooseProject');
+    if (!chosen) return;
+    $('projectPathInput').value = chosen;
+    await previewProject();
+  } catch (error) {
+    showToast(error.message || String(error));
+  } finally {
+    if (button) {
+      button.disabled = false;
+      button.textContent = original;
+    }
+  }
 }
 
 async function setupProject() {
@@ -1334,21 +1569,37 @@ async function setupProject() {
 	frontendLoadingOperations.add('setup-project');
 	$('setupProjectBtn').textContent = 'Setting Up...';
 	try {
+    const projectRoot = $('projectPathInput').value.trim();
     const response = await call('SetupProject', {
-      projectRoot: $('projectPathInput').value.trim(),
+      projectRoot,
       force: false,
       autoDiscover: $('setupAutoDiscover').checked,
       widgetMode: startupState?.ui?.widgetMode || 'when_active',
       topmostMode: startupState?.ui?.topmostMode || 'always'
     });
-    startupState = await call('Startup');
-		acceptSnapshot(response.snapshot);
-		if (response.discoverWarning) $('setupHint').textContent = `Setup complete with warning: ${response.discoverWarning}`;
-		leaveLoading('manager');
-		await call('SetWindowMode', 'manager');
-		setAddProjectSheet(false);
-		renderManager();
-	} catch (error) {
+    const nextStartup = await call('Startup');
+    const activated = same(nextStartup.projectRoot || '', response.projectRoot || projectRoot);
+    if (activated) {
+      startupState = nextStartup;
+      acceptSnapshot(response.snapshot);
+      catalogueTests = Array.isArray(response.snapshot?.tests) ? response.snapshot.tests : [];
+    }
+    if (response.discoverWarning) {
+      $('setupHint').textContent = `Setup complete with warning: ${response.discoverWarning}`;
+      showToast(`Project added with discovery warning: ${response.discoverWarning}`);
+    } else if (!activated) {
+      showToast('Project added. The active project was not changed.');
+    }
+    if (activated && mode === 'loading') {
+      leaveLoading('manager');
+      await call('SetWindowMode', 'manager');
+      setAddProjectSheet(false);
+      renderManager();
+    } else if (mode === 'loading') {
+      leaveLoading(returnMode);
+      if (returnMode === 'setup') renderSetup();
+    }
+  } catch (error) {
 		leaveLoading(returnMode);
 		$('setupHint').textContent = error.message || String(error);
   } finally {
@@ -1360,7 +1611,7 @@ async function setupProject() {
 
 async function switchProject(root) {
 	if (!root || same(root, startupState?.projectRoot)) return;
-	projectSwitchGeneration++;
+	const generation = ++projectSwitchGeneration;
 	const returnMode = mode;
 	frontendLoadingOperations.add('switch-project');
 	presentLoading({
@@ -1370,8 +1621,11 @@ async function switchProject(root) {
 		detail: 'Reading providers, recent run history and catalog status…'
 	});
 	applyMode('loading');
+	let switched = false;
 	try {
-		const response = await call('SwitchProject', root, returnMode === 'manager');
+		const response = await call('SwitchProject', root, false);
+		if (generation !== projectSwitchGeneration) return;
+		if (response.projectRoot && !same(response.projectRoot, root)) return;
 		startupState = response.startup;
 		acceptSnapshot(response.snapshot);
 		catalogueTests = [];
@@ -1381,6 +1635,7 @@ async function switchProject(root) {
 		expandedTests.clear();
 		selectedRunId = '';
 		lastTestsRenderKey = '';
+		switched = true;
 		leaveLoading(returnMode);
 		if (returnMode === 'setup') renderSetup();
 		if (returnMode === 'manager') renderManager();
@@ -1391,6 +1646,11 @@ async function switchProject(root) {
 		throw error;
 	} finally {
 		frontendLoadingOperations.delete('switch-project');
+		if (switched && returnMode === 'manager') {
+			// The shell and saved counts are ready immediately; hydrate the test
+			// inventory without blocking the project switch.
+			void refresh(true);
+		}
 	}
 }
 
@@ -1409,14 +1669,22 @@ async function refreshProject(root, button) {
 	applyMode('loading');
 	try {
 		const response = await call('RefreshProject', root, returnMode === 'manager');
-		startupState = response.startup;
-		acceptSnapshot(response.snapshot);
-		catalogueTests = [];
-		collapsedProviders.clear();
-		filterOptionsKey = '';
-		leaveLoading(returnMode);
-		renderSetup(startupState.detectedPreview?.providers || startupState.providers || []);
-		if (returnMode === 'manager') renderManager();
+		if (response.warning) showToast(`Discovery warning: ${response.warning}`);
+		if (response.projectRoot && startupState?.projectRoot && same(response.projectRoot, startupState.projectRoot)) {
+			startupState = response.startup;
+			acceptSnapshot(response.snapshot);
+			catalogueTests = Array.isArray(response.snapshot?.tests) ? response.snapshot.tests : [];
+			collapsedProviders.clear();
+			filterOptionsKey = '';
+			lastTestsRenderKey = '';
+			leaveLoading(returnMode);
+			renderSetup(startupState.detectedPreview?.providers || startupState.providers || []);
+			if (returnMode === 'manager') renderManager();
+		} else {
+			await refreshProjects();
+			leaveLoading(returnMode);
+			if (returnMode === 'setup') renderSetup();
+		}
 	} finally {
 		frontendLoadingOperations.delete('refresh-project');
 		if (mode === 'loading') leaveLoading(returnMode);
@@ -1424,6 +1692,37 @@ async function refreshProject(root, button) {
     button.textContent = original;
   }
 }
+async function regenerateProjectConfig(root, state, button) {
+	const corrupt = state === 'corrupt';
+	const message = corrupt
+		? 'Replace the corrupt testdesk.json with a freshly detected configuration? The existing file will be preserved as a timestamped backup.'
+		: 'Generate testdesk.json for this project using the test providers detected in its folder? Existing test history is preserved.';
+	if (!await confirmAction('Regenerate configuration?', message, 'Regenerate')) return;
+	const original = button?.textContent || 'Regenerate Configuration';
+	if (button) {
+		button.disabled = true;
+		button.textContent = 'Regenerating…';
+	}
+	try {
+		const response = await call('RegenerateProjectConfig', root, corrupt);
+		startupState = response.startup;
+		const detail = (response.warnings || []).join(' ');
+		showToast(detail || 'Project configuration regenerated.');
+		await refreshProjects();
+		if (startupState?.projectRoot && same(startupState.projectRoot, root) && startupState.configured) {
+			await refresh(true);
+		}
+	} catch (error) {
+		showToast(error.message || String(error));
+		await refreshProjects();
+	} finally {
+		if (button) {
+			button.disabled = false;
+			button.textContent = original;
+		}
+	}
+}
+
 async function renameProject(root, currentName) {
   const name = await requestProjectName(currentName);
   if (name === null || !name.trim()) return;
@@ -1496,10 +1795,13 @@ async function refreshProjects() {
 async function saveUI() {
   const retentionDays = Number.parseInt($('logRetentionSelect')?.value || '7', 10);
   const widgetSize = $('widgetSizeSelect')?.value || 'medium';
-  const ui = await call('SaveUI', $('widgetModeSelect').value, $('topmostModeSelect').value, retentionDays, widgetSize);
+  const minimiseToTray = $('minimiseToTrayToggle')?.checked !== false;
+  const colourFormattedOutput = $('colourOutputToggle')?.checked !== false;
+  const ui = await call('SavePreferences', $('widgetModeSelect').value, $('topmostModeSelect').value, retentionDays, widgetSize, minimiseToTray, colourFormattedOutput);
   startupState = { ...(startupState || {}), ui };
   await call('ApplyWidgetVisibility', runIsActive()).catch(() => {});
   applyMode(mode);
+  renderLog(true);
   $('widgetSettingsStatus').textContent = 'Preferences saved.';
   showToast('Preferences saved.');
 }
@@ -1575,13 +1877,18 @@ async function discover() {
 	applyMode('loading');
 	try {
 		const response = await call('Discover', true);
+		if (response.projectRoot && startupState?.projectRoot && !same(response.projectRoot, startupState.projectRoot)) {
+			await refreshProjects();
+			return;
+		}
 		startupState = response.startup;
 		acceptSnapshot(response.snapshot);
-		catalogueTests = snapshot?.tests || [];
+		catalogueTests = Array.isArray(response.snapshot?.tests) ? response.snapshot.tests : [];
 		visibleTestLimit = CATALOGUE_BATCH_SIZE;
 		lastTestsRenderKey = '';
 		leaveLoading(returnMode);
 		renderManager();
+		if (response.warning) showToast(`Discovery warning: ${response.warning}`);
 	} finally {
 		frontendLoadingOperations.delete('discover');
 		if (mode === 'loading') leaveLoading(returnMode);
@@ -1636,6 +1943,11 @@ async function init() {
 	}
 	$('projectPathInput').value = startupState.suggestedProjectRoot || startupState.projectRoot || '';
 	initInspectorResizer();
+	initLiveOutputResizer();
+	$('logOutput')?.addEventListener('scroll', () => {
+		const output = $('logOutput');
+		if (output) logFollowTail = output.scrollTop + output.clientHeight >= output.scrollHeight - 12;
+	});
 	if (!startupState.configured) {
 		await setMode('setup');
 	} else {
@@ -1648,6 +1960,71 @@ async function init() {
 			await setMode('manager');
 		}
 	}
+}
+
+function initLiveOutputResizer() {
+  const resizer = $('liveOutputResizer');
+  if (!resizer) return;
+  let drag = null;
+
+  const setHeight = (height, persist) => {
+    const clamped = clampLiveOutputHeight(height);
+    document.documentElement.style.setProperty('--live-output-height', `${clamped}px`);
+    resizer.setAttribute('aria-valuenow', String(clamped));
+    if (startupState) {
+      startupState = { ...startupState, ui: { ...(startupState.ui || {}), liveOutputHeight: clamped } };
+    }
+    if (persist) {
+      call('SetLiveOutputLayout', clamped, Boolean(startupState?.ui?.liveOutputCollapsed))
+        .then(ui => { startupState = { ...(startupState || {}), ui }; })
+        .catch(error => showToast(error.message || String(error)));
+    }
+  };
+
+  resizer.addEventListener('pointerdown', event => {
+    const current = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--live-output-height')) || 220;
+    drag = { pointerId: event.pointerId, startY: event.clientY, startHeight: current };
+    resizer.setPointerCapture(event.pointerId);
+    resizer.classList.add('dragging');
+    event.preventDefault();
+  });
+  resizer.addEventListener('pointermove', event => {
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    setHeight(drag.startHeight + drag.startY - event.clientY, false);
+  });
+  const finishDrag = event => {
+    if (!drag || (event.pointerId !== undefined && drag.pointerId !== event.pointerId)) return;
+    drag = null;
+    resizer.classList.remove('dragging');
+    const current = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--live-output-height')) || 220;
+    setHeight(current, true);
+  };
+  resizer.addEventListener('pointerup', finishDrag);
+  resizer.addEventListener('pointercancel', finishDrag);
+  resizer.addEventListener('keydown', event => {
+    if (!['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+    const current = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--live-output-height')) || 220;
+    const step = event.shiftKey ? 48 : 16;
+    let next = current;
+    if (event.key === 'ArrowUp' || event.key === 'PageUp') next += event.key === 'PageUp' ? step * 2 : step;
+    if (event.key === 'ArrowDown' || event.key === 'PageDown') next -= event.key === 'PageDown' ? step * 2 : step;
+    if (event.key === 'Home') next = 140;
+    if (event.key === 'End') next = 720;
+    setHeight(next, true);
+  });
+
+  $('liveOutputToggle')?.addEventListener('click', () => {
+    const collapsed = !startupState?.ui?.liveOutputCollapsed;
+    startupState = { ...(startupState || {}), ui: { ...(startupState?.ui || {}), liveOutputCollapsed: collapsed } };
+    applyLiveOutputLayout();
+    const height = Number(startupState?.ui?.liveOutputHeight) || 220;
+    call('SetLiveOutputLayout', height, collapsed)
+      .then(ui => { startupState = { ...(startupState || {}), ui }; })
+      .catch(error => showToast(error.message || String(error)));
+  });
+  $('copyLiveOutputBtn')?.addEventListener('click', copyOutput);
+  window.addEventListener('resize', () => applyLiveOutputLayout());
 }
 
 function initInspectorResizer() {
@@ -1758,6 +2135,15 @@ $('returnLiveOutputBtn')?.addEventListener('click', async () => {
   await refreshLog(true);
   $('logOutput')?.focus();
 });
+$('runDetailsPanel')?.addEventListener('click', async event => {
+  if (!event.target.closest('[data-copy-run-command]')) return;
+  const run = runForOutput();
+  const item = run?.id === snapshot?.running?.id ? currentItem() : runDetailsItem(run);
+  if (!item?.commandPreview) return;
+  await copyText(item.commandPreview);
+  flashButton('copyRunCommandBtn', 'Copied');
+  showToast('Command copied to the clipboard.');
+});
 $('selectFilteredBtn')?.addEventListener('click', selectAllFiltered);
 $('clearSelectionBtn')?.addEventListener('click', clearSelection);
 $('toggleAllProvidersBtn')?.addEventListener('click', () => {
@@ -1775,7 +2161,6 @@ $('toggleAllProvidersBtn')?.addEventListener('click', () => {
   renderTests(filteredTests);
 });
 $('copyDiagBtn')?.addEventListener('click', copyDiagnostics);
-$('copyOutputBtn')?.addEventListener('click', copyOutput);
 $('chooseProjectBtn')?.addEventListener('click', chooseProject);
 $('chooseFolderBtn')?.addEventListener('click', chooseProject);
 $('previewProjectBtn')?.addEventListener('click', previewProject);
@@ -1798,6 +2183,8 @@ $('widgetSizeSelect')?.addEventListener('change', () => saveUI().catch(console.e
 $('widgetModeSelect')?.addEventListener('change', () => saveUI().catch(console.error));
 $('topmostModeSelect')?.addEventListener('change', () => saveUI().catch(console.error));
 $('logRetentionSelect')?.addEventListener('change', () => saveUI().catch(console.error));
+$('minimiseToTrayToggle')?.addEventListener('change', () => saveUI().catch(console.error));
+$('colourOutputToggle')?.addEventListener('change', () => saveUI().catch(console.error));
 ['providerFilter', 'layerFilter', 'moduleFilter', 'statusFilter'].forEach(id => $(id)?.addEventListener('change', scheduleFilterRender));
 ['queryInput', 'tagInput'].forEach(id => $(id)?.addEventListener('input', debounce(scheduleFilterRender, 60)));
 $('projectPathInput')?.addEventListener('change', previewProject);

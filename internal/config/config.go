@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -24,6 +25,9 @@ func Load(projectRoot string) (domain.ProjectConfig, error) {
 	if err != nil {
 		return domain.ProjectConfig{}, err
 	}
+	// Windows editors and PowerShell 5.1 may write a UTF-8 BOM. It's an
+	// encoding marker, not JSON content.
+	data = bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF})
 
 	var cfg domain.ProjectConfig
 	if err := json.Unmarshal(data, &cfg); err != nil {
@@ -158,12 +162,24 @@ func Save(projectRoot string, cfg domain.ProjectConfig) error {
 		return err
 	}
 	targetPath := filepath.Join(projectRoot, FileName)
-	tmpPath := targetPath + ".tmp"
-	if err := os.WriteFile(tmpPath, append(data, '\n'), 0o644); err != nil {
+	tmp, err := os.CreateTemp(projectRoot, ".testdesk-config-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+	if _, err := tmp.Write(append(data, '\n')); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
 		return err
 	}
 	if err := os.Rename(tmpPath, targetPath); err != nil {
-		_ = os.Remove(tmpPath)
 		if err := os.WriteFile(targetPath, append(data, '\n'), 0o644); err != nil {
 			return err
 		}
@@ -231,6 +247,21 @@ func Normalise(projectRoot string, cfg domain.ProjectConfig) domain.ProjectConfi
 	}
 	if cfg.UI.Theme == "" {
 		cfg.UI.Theme = "obsidian"
+	}
+	if cfg.UI.MinimiseToTray == nil {
+		cfg.UI.MinimiseToTray = domain.Bool(true)
+	}
+	if cfg.UI.ColourFormattedOutput == nil {
+		cfg.UI.ColourFormattedOutput = domain.Bool(true)
+	}
+	if cfg.UI.LiveOutputHeight == 0 {
+		cfg.UI.LiveOutputHeight = domain.DefaultLiveOutputHeight
+	}
+	if cfg.UI.LiveOutputHeight < domain.MinLiveOutputHeight {
+		cfg.UI.LiveOutputHeight = domain.MinLiveOutputHeight
+	}
+	if cfg.UI.LiveOutputHeight > domain.MaxLiveOutputHeight {
+		cfg.UI.LiveOutputHeight = domain.MaxLiveOutputHeight
 	}
 	if cfg.UI.WidgetMode == "" {
 		cfg.UI.WidgetMode = domain.VisibilityWhenActive
@@ -380,6 +411,9 @@ func Detect(projectRoot string) domain.ProjectConfig {
 			AlwaysOnTop:           true,
 			TopmostMode:           domain.VisibilityAlways,
 			StartMinimized:        false,
+			MinimiseToTray:        domain.Bool(true),
+			ColourFormattedOutput: domain.Bool(true),
+			LiveOutputHeight:      domain.DefaultLiveOutputHeight,
 			CompactWidth:          700,
 			CompactHeight:         190,
 			CompactExpandedHeight: 290,

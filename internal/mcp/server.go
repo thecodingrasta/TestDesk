@@ -17,7 +17,7 @@ import (
 	"github.com/thecodingrasta/testdesk/internal/manager"
 )
 
-const serverVersion = "1.21b"
+const serverVersion = "1.42.0"
 
 type Server struct {
 	mu             sync.RWMutex
@@ -770,7 +770,13 @@ func (s *Server) discoverProject(ctx context.Context, args map[string]any) (any,
 		}
 	}
 	tests, err := mgr.DiscoverWithProgress(ctx, onProgress)
-	return map[string]any{"count": len(tests), "warning": errorString(err)}, nil
+	status := mgr.DiscoveryStatus()
+	return map[string]any{
+		"count":    len(tests),
+		"warning":  errorString(err),
+		"outcome":  status.Outcome,
+		"failures": status.ProviderFailures,
+	}, nil
 }
 
 func (s *Server) plan(args map[string]any) (any, error) {
@@ -806,7 +812,15 @@ func (s *Server) control(args map[string]any) (any, error) {
 	if err := mgr.Control(action); err != nil {
 		return nil, err
 	}
-	return map[string]any{"ok": true, "action": action}, nil
+	payload := map[string]any{"ok": true, "action": action}
+	snapshot, err := mgr.Snapshot(domain.Filter{})
+	if err == nil {
+		payload["paused"] = snapshot.Paused
+		if snapshot.Running != nil {
+			payload["run"] = compactRun(*snapshot.Running)
+		}
+	}
+	return payload, nil
 }
 
 func (s *Server) wait(ctx context.Context, args map[string]any) (any, error) {
@@ -891,6 +905,8 @@ func compactSnapshot(snapshot domain.Snapshot) map[string]any {
 		"providers":  snapshot.ProviderCount,
 		"tests":      snapshot.TestCount,
 		"queued":     snapshot.QueuedCount,
+		"paused":     snapshot.Paused,
+		"discovery":  snapshot.DiscoveryState,
 		"generated":  snapshot.GeneratedAt.Format(time.RFC3339),
 		"activeIds":  snapshot.ActiveProviderIDs,
 		"recentRuns": compactRuns(snapshot.RecentRuns),

@@ -219,11 +219,38 @@ function buildFixtures(now = new Date()) {
 const SHOTS = [
   {
     name: 'manager-overview',
-    description: 'Manager window with TestDesk discovering and running Go tests',
+    description: 'Main manager with the discovered test inventory and no active run',
+    width: 1280,
+    height: 820,
+    snapshot: 'idle',
+    js: `await setMode('manager'); await refresh(true); setRunPane('active'); renderManager();`,
+  },
+  {
+    name: 'manager-live-output',
+    description: 'Active run details alongside colour-formatted output below the test list',
     width: 1280,
     height: 820,
     snapshot: 'live',
-    js: `await setMode('manager'); await refresh(true); setRunPane('active'); renderManager();`,
+    js: `
+      await setMode('manager');
+      await refresh(true);
+      await new Promise(resolve => setTimeout(resolve, 250));
+      const panel = document.getElementById('liveOutputPanel');
+      if (panel.classList.contains('hidden')) throw new Error('live output panel is hidden during an active run');
+      if (document.getElementById('logOutput').parentElement.id !== 'liveLogHost') throw new Error('live output is not below the test list');
+      if (document.getElementById('activeLogHost') || document.getElementById('logSourceBadge') || document.getElementById('copyOutputBtn')) throw new Error('the old Active Run output pane is still present');
+      const details = document.getElementById('runDetailsPanel');
+      if (!details || !details.textContent.includes('Up next') || !details.textContent.includes('Current command')) throw new Error('run details do not show execution context');
+      const outputHeight = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--live-output-height'));
+      if (outputHeight !== 220) throw new Error('unexpected live output height: ' + outputHeight);
+      if (!document.querySelector('.log-line.pass')) throw new Error('passed output is not colour classified');
+      document.getElementById('liveOutputToggle').click();
+      await new Promise(resolve => setTimeout(resolve, 50));
+      if (!panel.classList.contains('collapsed')) throw new Error('live output did not collapse');
+      document.getElementById('liveOutputToggle').click();
+      await new Promise(resolve => setTimeout(resolve, 50));
+      if (panel.classList.contains('collapsed')) throw new Error('live output did not expand');
+    `,
   },
   {
     name: 'manager-recent-failure',
@@ -267,11 +294,23 @@ const SHOTS = [
   },
   {
     name: 'settings-general',
-    description: 'Settings, General tab: compact controller and retention preferences',
+    description: 'Settings, General tab: compact controller, styled preferences and Reset Position',
     width: 1280,
     height: 820,
     snapshot: 'idle',
-    js: `await setMode('settings'); setSettingsPane('general');`,
+    js: `
+      await setMode('settings');
+      setSettingsPane('general');
+      const reset = document.getElementById('resetWidgetBtn');
+      const pinRow = document.querySelector('.pin-control-row');
+      if (reset.textContent.trim() !== 'Reset Position') throw new Error('reset button label was not updated');
+      if (!pinRow || !pinRow.contains(document.getElementById('topmostModeSelect')) || !pinRow.contains(reset)) throw new Error('reset button is not beside the Pin to top selector');
+      const checkbox = document.getElementById('minimiseToTrayToggle');
+      const checkboxStyle = getComputedStyle(checkbox);
+      if (Number.parseFloat(checkboxStyle.width) < 20 || Number.parseFloat(checkboxStyle.height) < 20) throw new Error('settings checkbox is too small');
+      const toggleStyle = getComputedStyle(checkbox.closest('.preference-toggle'));
+      if (toggleStyle.flexDirection !== 'row') throw new Error('settings checkbox and label are not on one row');
+    `,
   },
   {
     name: 'settings-agent-integrations',
