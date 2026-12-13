@@ -30,6 +30,14 @@ import (
 //go:embed assets/*
 var assets embed.FS
 
+// runWails and launchTray are the two calls that need a real display. They are
+// variables so tests can run Run and the tray start-up path without opening a window
+// or putting an icon in the user's notification area.
+var (
+	runWails   = wails.Run
+	launchTray = startNativeTray
+)
+
 type ProjectEntry struct {
 	Root               string `json:"root"`
 	Name               string `json:"name"`
@@ -62,6 +70,13 @@ type StartupState struct {
 	SetupError           string               `json:"setupError,omitempty"`
 	DetectedPreview      domain.ProjectConfig `json:"detectedPreview"`
 }
+
+// Projects and Settings are forms, not workspaces, so they accept a smaller window
+// than the manager does.
+const (
+	pageMinWidth  = 640
+	pageMinHeight = 480
+)
 
 type windowBounds struct {
 	MinWidth  int
@@ -192,6 +207,18 @@ type App struct {
 	discoveryGeneration  uint64
 	discoveries          map[*manager.Manager]discoveryRun
 	directoryChooser     func(context.Context, runtime.OpenDialogOptions) (string, error)
+	window               windowHost
+	windows              windowMemory
+	// splash is how the startup card is shown (see splash.go). splashTimer is the
+	// watchdog that opens a normal window if the page never takes over.
+	splash      string
+	splashTimer *time.Timer
+	// monitorDone closes when the native window monitor has stopped, so a caller
+	// can be sure nothing is still writing preferences.
+	monitorDone chan struct{}
+	// trayNoticePending is set when a person sends the window away, and cleared when
+	// the tray notice is shown or the window comes back (see notify.go).
+	trayNoticePending bool
 }
 
 func Run(projectRoot string, automatic ...bool) error {
@@ -243,6 +270,9 @@ func Run(projectRoot string, automatic ...bool) error {
 	}
 	if auto {
 		app.windowMode = "manager_hidden"
+	} else if style := splashStyleForPlatform(); style != splashNone {
+		app.windowMode = "splash"
+		app.splash = style
 	}
 	assetRoot, err := fs.Sub(assets, "assets")
 	if err != nil {
@@ -251,17 +281,20 @@ func Run(projectRoot string, automatic ...bool) error {
 
 	ui := safeUI(app.uiConfig())
 	if configured {
-		if cfg, loadErr := config.Load(initialRoot); loadErr == nil {
-			ui = safeUI(cfg.UI)
+		// Only the interface settings are needed to open the window. Loading the
+		// whole project here made the window wait for provider detection.
+		if saved, loadErr := config.LoadUI(initialRoot); loadErr == nil {
+			ui = safeUI(app.withWindowState(saved))
 		}
 	}
-	initialWidth, initialHeight := 900, 810
-	minWidth, minHeight := 760, 600
-	if configured {
-		initialWidth, initialHeight = ui.ManagerWidth, ui.ManagerHeight
-		minWidth, minHeight = 920, 560
+	// The first window is the remembered manager size, or the default. Projects
+	// and Settings reuse it rather than opening at a size of their own.
+	initialWidth, initialHeight := ui.ManagerWidth, ui.ManagerHeight
+	minWidth, minHeight := domain.MinManagerWidth, domain.MinManagerHeight
+	if !configured {
+		minWidth, minHeight = pageMinWidth, pageMinHeight
 	}
-	return wails.Run(&options.App{
+	windowOptions := &options.App{
 		Title:       "TestDesk",
 		Width:       initialWidth,
 		Height:      initialHeight,
@@ -271,11 +304,14 @@ func Run(projectRoot string, automatic ...bool) error {
 		StartHidden: auto,
 		// Standard native chrome is the v1 default. It provides reliable movement,
 		// resizing and platform window controls across Windows, Linux and macOS.
+		// The startup card is the one exception: it is the same window without its
+		// frame until the page hands over (see splash.go).
 		Frameless:         false,
 		HideWindowOnClose: false,
 		BackgroundColour:  &options.RGBA{R: 17, G: 24, B: 42, A: 255},
 		OnBeforeClose: func(ctx context.Context) bool {
 			if app.hasTray() {
+				app.markLeftByPerson()
 				_ = app.SetWindowMode("manager_hidden")
 				return true
 			}
@@ -284,6 +320,7 @@ func Run(projectRoot string, automatic ...bool) error {
 		AssetServer: &assetserver.Options{Assets: assetRoot},
 		OnStartup: func(ctx context.Context) {
 			app.ctx = ctx
+			app.openSplash()
 		},
 		OnDomReady: func(ctx context.Context) {
 			app.ctx = ctx
@@ -326,7 +363,9 @@ func Run(projectRoot string, automatic ...bool) error {
 			app.emitLoading(app.LoadingState())
 		},
 		Bind: []interface{}{app},
-	})
+	}
+	applySplashOptions(windowOptions, app.splash)
+	return runWails(windowOptions)
 }
 
 func resolveInitialProject(projectRoot string) (string, error) {
@@ -412,9 +451,9 @@ func (a *App) uiConfig() domain.UIConfig {
 	suggested := a.suggestedProjectRoot
 	a.mu.RUnlock()
 	if mgr != nil {
-		return mgr.Config().UI
+		return a.withWindowState(mgr.Config().UI)
 	}
-	return config.Normalise(suggested, domain.ProjectConfig{}).UI
+	return a.withWindowState(config.Normalise(suggested, domain.ProjectConfig{}).UI)
 }
 
 func (a *App) Initialise(includeTests bool) (WorkspaceResponse, error) {
@@ -525,7 +564,7 @@ func (a *App) reportDiscoverProgress(operation string, p manager.DiscoverProgres
 
 func (a *App) emitLoading(state LoadingState) {
 	if a.ctx != nil {
-		runtime.EventsEmit(a.ctx, loadingEvent, state)
+		a.win().Emit(loadingEvent, state)
 	}
 }
 
@@ -539,7 +578,8 @@ func (a *App) workspaceResponseForManager(mgr *manager.Manager, root string, inc
 		return WorkspaceResponse{ProjectRoot: root, Startup: state}, nil
 	}
 	a.updateLoading(a.LoadingState().Operation, "Loading test catalogue", state.ProjectName)
-	snapshot, err := mgr.Snapshot(domain.Filter{Limit: 10000})
+	// No cap: a large catalogue (14k+ tests) must reach the UI in full.
+	snapshot, err := mgr.Snapshot(domain.Filter{})
 	if err != nil {
 		return WorkspaceResponse{}, err
 	}
@@ -975,9 +1015,7 @@ func (a *App) SetupProject(request SetupRequest) (response SetupResponse, result
 	if err := a.loadProject(absRoot); err != nil {
 		return SetupResponse{}, err
 	}
-	if a.ctx != nil {
-		runtime.WindowSetAlwaysOnTop(a.ctx, shouldKeepWidgetOnTop(cfg.UI, false))
-	}
+	a.applyTopmost(cfg.UI)
 
 	mgr := a.manager()
 	var discoverWarning string
@@ -995,9 +1033,9 @@ func (a *App) SetupProject(request SetupRequest) (response SetupResponse, result
 	a.updateLoadingWithProgress("setup-project", "Preparing test catalogue", cfg.Name, 90)
 	var snapshot domain.Snapshot
 	if mgr != nil {
-		snapshot, err = mgr.Snapshot(domain.Filter{Limit: 10000})
+		snapshot, err = mgr.Snapshot(domain.Filter{})
 	} else {
-		snapshot, err = a.Snapshot(domain.Filter{Limit: 10000})
+		snapshot, err = a.Snapshot(domain.Filter{})
 	}
 	if err != nil {
 		return SetupResponse{}, err
@@ -1013,6 +1051,34 @@ func (a *App) Snapshot(filter domain.Filter) (domain.Snapshot, error) {
 		return domain.Snapshot{ProjectName: "TestDesk", GeneratedAt: time.Now().UTC()}, nil
 	}
 	return mgr.Snapshot(filter)
+}
+
+// Overview is the poll the window makes every second: the Snapshot without the
+// test list. The window already holds the catalogue and refreshes it from
+// TestStatuses when CatalogRevision moves.
+func (a *App) Overview() (domain.Snapshot, error) {
+	mgr := a.manager()
+	if mgr == nil {
+		return domain.Snapshot{ProjectName: "TestDesk", GeneratedAt: time.Now().UTC()}, nil
+	}
+	return mgr.Overview()
+}
+
+// TestStatusResponse carries the recorded result of every test that has run.
+type TestStatusResponse struct {
+	Revision uint64              `json:"revision"`
+	Statuses []domain.TestStatus `json:"statuses"`
+}
+
+// TestStatuses returns the recorded results, so the test list can show what ran
+// without fetching the whole catalogue again.
+func (a *App) TestStatuses() TestStatusResponse {
+	mgr := a.manager()
+	if mgr == nil {
+		return TestStatusResponse{Statuses: []domain.TestStatus{}}
+	}
+	revision, statuses := mgr.TestStatuses()
+	return TestStatusResponse{Revision: revision, Statuses: statuses}
 }
 
 func (a *App) Discover(includeTests bool) (WorkspaceResponse, error) {
@@ -1238,37 +1304,38 @@ func (a *App) mutateUI(update func(ui *domain.UIConfig)) (domain.UIConfig, error
 	if err := mgr.UpdateConfig(cfg); err != nil {
 		return domain.UIConfig{}, err
 	}
-	if a.ctx != nil {
-		runtime.WindowSetAlwaysOnTop(a.ctx, shouldKeepWidgetOnTop(cfg.UI, false))
-	}
+	a.applyTopmost(cfg.UI)
 	return cfg.UI, nil
 }
 
+// ResetWidgetPosition forgets where the compact controller was left, so it
+// returns to its default place on the next showing.
+// applyTopmost applies the stay-on-top preference. Only the compact controller is
+// ever pinned. The manager, Projects, Settings and the startup card are ordinary
+// windows, so saving a preference from any of them must not raise the window above
+// everything else.
+func (a *App) applyTopmost(ui domain.UIConfig) {
+	if a.ctx == nil {
+		return
+	}
+	a.mu.RLock()
+	mode := a.windowMode
+	a.mu.RUnlock()
+	a.win().SetAlwaysOnTop(mode == "compact" && shouldKeepWidgetOnTop(ui, a.runActive()))
+}
+
 func (a *App) ResetWidgetPosition() error {
-	mgr := a.manager()
-	if mgr == nil {
-		return errors.New("set up a project before resetting the compact controller")
-	}
-	cfg := mgr.Config()
-	cfg.UI.CompactX = 0
-	cfg.UI.CompactY = 0
-	cfg.UI.CompactPositionSet = false
-	if err := config.Save(a.activeProjectRoot(), cfg); err != nil {
-		return err
-	}
-	if err := mgr.UpdateConfig(cfg); err != nil {
-		return err
-	}
+	a.rememberCompact(0, 0, false)
 	a.mu.Lock()
 	a.compactPositioned = false
 	mode := a.windowMode
 	a.mu.Unlock()
 	if a.ctx != nil && mode == "compact" {
-		a.positionCompactOnce(cfg.UI, cfg.UI.CompactHeight)
+		ui := safeUI(a.uiConfig())
+		a.positionCompactOnce(ui, ui.CompactHeight)
 	}
 	return nil
 }
-
 func (a *App) SetWindowMode(mode string) error {
 	if a.ctx == nil {
 		return nil
@@ -1279,11 +1346,20 @@ func (a *App) SetWindowMode(mode string) error {
 	}
 	ui = safeUI(ui)
 	requestedMode := mode
+	// "manager_background" shows the manager without taking keyboard focus, for
+	// returns the user did not ask for, such as a finished run.
+	background := requestedMode == "manager_background"
+	if background {
+		mode = "manager"
+	}
 	if mode == "compact_auto" {
 		mode = "compact"
 	}
 	if mode == "manager_hidden" {
 		mode = "manager"
+	}
+	if requestedMode != "manager_hidden" && requestedMode != "compact_auto" {
+		a.clearTrayNotice()
 	}
 	a.mu.RLock()
 	previousMode := a.windowMode
@@ -1303,72 +1379,99 @@ func (a *App) SetWindowMode(mode string) error {
 	a.mu.Unlock()
 	switch mode {
 	case "compact":
-		runtime.WindowUnmaximise(a.ctx)
-		nativeSetCompactFrame(a.ctx, true, ui.CompactWidth, ui.CompactHeight)
-		runtime.WindowSetMaxSize(a.ctx, ui.CompactWidth, ui.CompactExpandedHeight)
-		runtime.WindowSetMinSize(a.ctx, ui.CompactWidth, ui.CompactHeight)
-		runtime.WindowSetSize(a.ctx, ui.CompactWidth, ui.CompactHeight)
-		runtime.WindowSetAlwaysOnTop(a.ctx, shouldKeepWidgetOnTop(ui, a.runActive()))
+		a.win().Unmaximise()
+		a.win().SetCompactFrame(true, ui.CompactWidth, ui.CompactHeight)
+		a.win().SetMaxSize(ui.CompactWidth, ui.CompactExpandedHeight)
+		a.win().SetMinSize(ui.CompactWidth, ui.CompactHeight)
+		a.win().SetSize(ui.CompactWidth, ui.CompactHeight)
+		a.win().SetAlwaysOnTop(shouldKeepWidgetOnTop(ui, a.runActive()))
 		a.positionCompactOnce(ui, ui.CompactHeight)
-		nativeShowCompact(a.ctx, requestedMode == "compact")
+		a.win().ShowCompact(requestedMode == "compact")
 	case "manager":
 		bounds := boundsForWindowMode(mode, ui)
 		if previousMode != "manager" {
-			nativeSetCompactFrame(a.ctx, false, bounds.Width, bounds.Height)
-			runtime.WindowSetMaxSize(a.ctx, bounds.MaxWidth, bounds.MaxHeight)
-			runtime.WindowSetMinSize(a.ctx, bounds.MinWidth, bounds.MinHeight)
-			runtime.WindowSetAlwaysOnTop(a.ctx, false)
-			runtime.WindowSetSize(a.ctx, bounds.Width, bounds.Height)
+			a.restoreFrame(previousMode, bounds)
+			a.win().SetMaxSize(bounds.MaxWidth, bounds.MaxHeight)
+			a.win().SetMinSize(bounds.MinWidth, bounds.MinHeight)
+			a.win().SetAlwaysOnTop(false)
+			a.win().SetSize(bounds.Width, bounds.Height)
 		}
-		if requestedMode == "manager_hidden" {
-			runtime.WindowHide(a.ctx)
-		} else {
-			runtime.WindowUnminimise(a.ctx)
-			a.restoreManagerGeometry(ui, bounds)
-			runtime.WindowShow(a.ctx)
+		switch {
+		case requestedMode == "manager_hidden":
+			a.win().Hide()
+			a.announceTray()
+		case background || previousMode == "splash":
+			// The card already holds the foreground when it hands over, so the
+			// manager appears in its place without asking for focus again.
+			a.restoreManagerGeometry(ui, bounds, true)
+			a.win().ShowManagerInBackground()
+		case windowAlreadyVisible(previousMode):
+			a.restoreManagerGeometry(ui, bounds, true)
+		default:
+			a.win().Unminimise()
+			a.restoreManagerGeometry(ui, bounds, true)
+			a.win().Show()
 		}
-	case "setup":
+	case "setup", "settings":
 		bounds := boundsForWindowMode(mode, ui)
-		if previousMode != "setup" {
-			nativeSetCompactFrame(a.ctx, false, bounds.Width, bounds.Height)
-			runtime.WindowSetMaxSize(a.ctx, bounds.MaxWidth, bounds.MaxHeight)
-			runtime.WindowSetMinSize(a.ctx, bounds.MinWidth, bounds.MinHeight)
-			runtime.WindowSetAlwaysOnTop(a.ctx, false)
-			runtime.WindowSetSize(a.ctx, bounds.Width, bounds.Height)
-			runtime.WindowCenter(a.ctx)
+		if previousMode != mode {
+			a.restoreFrame(previousMode, bounds)
+			a.win().SetAlwaysOnTop(false)
+			a.applyPageBounds(bounds, previousMode, ui)
 		}
-		runtime.WindowShow(a.ctx)
-	case "settings":
-		bounds := boundsForWindowMode(mode, ui)
-		if previousMode != "settings" {
-			nativeSetCompactFrame(a.ctx, false, bounds.Width, bounds.Height)
-			runtime.WindowSetMaxSize(a.ctx, bounds.MaxWidth, bounds.MaxHeight)
-			runtime.WindowSetMinSize(a.ctx, bounds.MinWidth, bounds.MinHeight)
-			runtime.WindowSetAlwaysOnTop(a.ctx, false)
-			runtime.WindowSetSize(a.ctx, bounds.Width, bounds.Height)
-			runtime.WindowCenter(a.ctx)
+		// Pages are only ever opened from inside the window, so a move from the
+		// manager is a change of view too.
+		if previousMode != "manager" && !windowAlreadyVisible(previousMode) {
+			a.win().Show()
 		}
-		runtime.WindowShow(a.ctx)
 	case "hide":
-		runtime.WindowHide(a.ctx)
+		a.win().Hide()
 	default:
 		return fmt.Errorf("unknown window mode %q", mode)
 	}
-	runtime.EventsEmit(a.ctx, "testdesk:window-mode", mode)
+	a.win().Emit("testdesk:window-mode", mode)
 	return nil
 }
 
-func (a *App) restoreManagerGeometry(ui domain.UIConfig, bounds windowBounds) {
+// windowAlreadyVisible reports whether the previous mode left a normal window on
+// screen. A move between pages then changes the view only. It never asks the
+// system to raise the window or take focus away from what the person is doing.
+func windowAlreadyVisible(previousMode string) bool {
+	switch previousMode {
+	case "setup", "settings", "splash":
+		return true
+	default:
+		return false
+	}
+}
+
+// restoreFrame gives the window its native frame back when it leaves one of the
+// borderless modes: the compact controller or the startup card.
+func (a *App) restoreFrame(previousMode string, bounds windowBounds) {
+	if previousMode == "splash" {
+		a.closeSplashWatchdog()
+		a.win().SetSplashFrame(false, bounds.Width, bounds.Height)
+		return
+	}
+	a.win().SetCompactFrame(false, bounds.Width, bounds.Height)
+}
+
+// restoreManagerGeometry puts the manager window back where the user left it,
+// moved onto a visible monitor if the saved place no longer exists.
+func (a *App) restoreManagerGeometry(ui domain.UIConfig, bounds windowBounds, maximise bool) {
 	if a.ctx == nil {
 		return
 	}
-	x, y, width, height, ok := nativeManagerGeometry(
+	if maximise && ui.ManagerMaximised {
+		defer a.win().Maximise()
+	}
+	x, y, width, height, ok := a.win().ManagerGeometry(
 		ui.ManagerX, ui.ManagerY, ui.ManagerWidth, ui.ManagerHeight,
 		bounds.MinWidth, bounds.MinHeight, ui.ManagerPositionSet,
 	)
 	if ok {
-		runtime.WindowSetSize(a.ctx, width, height)
-		runtime.WindowSetPosition(a.ctx, x, y)
+		a.win().SetSize(width, height)
+		a.win().SetPosition(x, y)
 		return
 	}
 
@@ -1376,18 +1479,18 @@ func (a *App) restoreManagerGeometry(ui domain.UIConfig, bounds windowBounds) {
 	// On those platforms accept only geometry that fits the current screen;
 	// otherwise centre, rather than reopening partially off-screen.
 	if ui.ManagerPositionSet && a.managerGeometryVisibleOnScreen(ui.ManagerX, ui.ManagerY, ui.ManagerWidth, ui.ManagerHeight) {
-		runtime.WindowSetSize(a.ctx, ui.ManagerWidth, ui.ManagerHeight)
-		runtime.WindowSetPosition(a.ctx, ui.ManagerX, ui.ManagerY)
+		a.win().SetSize(ui.ManagerWidth, ui.ManagerHeight)
+		a.win().SetPosition(ui.ManagerX, ui.ManagerY)
 		return
 	}
-	runtime.WindowCenter(a.ctx)
+	a.win().Center()
 }
 
 func (a *App) managerGeometryVisibleOnScreen(x int, y int, width int, height int) bool {
 	if a.ctx == nil || x < 0 || y < 0 {
 		return false
 	}
-	screens, err := runtime.ScreenGetAll(a.ctx)
+	screens, err := a.win().Screens()
 	if err != nil || len(screens) == 0 {
 		return false
 	}
@@ -1412,12 +1515,12 @@ func (a *App) managerGeometryVisibleOnScreen(x int, y int, width int, height int
 
 func boundsForWindowMode(mode string, ui domain.UIConfig) windowBounds {
 	switch mode {
-	case "setup":
-		return windowBounds{MinWidth: 640, MinHeight: 520, MaxWidth: 900, MaxHeight: 810, Width: 900, Height: 810}
-	case "settings":
-		return windowBounds{MinWidth: 640, MinHeight: 520, MaxWidth: 1160, MaxHeight: 795, Width: 1160, Height: 760}
+	case "setup", "settings":
+		// Pages scroll instead of capping the window, so opening one never changes
+		// the size the person chose.
+		return windowBounds{MinWidth: pageMinWidth, MinHeight: pageMinHeight, Width: ui.ManagerWidth, Height: ui.ManagerHeight}
 	default:
-		return windowBounds{MinWidth: 920, MinHeight: 560, Width: ui.ManagerWidth, Height: ui.ManagerHeight}
+		return windowBounds{MinWidth: domain.MinManagerWidth, MinHeight: domain.MinManagerHeight, Width: ui.ManagerWidth, Height: ui.ManagerHeight}
 	}
 }
 
@@ -1441,9 +1544,9 @@ func (a *App) ApplyWidgetVisibility(_ bool) error {
 	if mode != "compact" {
 		return nil
 	}
-	runtime.WindowSetAlwaysOnTop(a.ctx, shouldKeepWidgetOnTop(ui, active))
+	a.win().SetAlwaysOnTop(shouldKeepWidgetOnTop(ui, active))
 	a.positionCompactOnce(ui, ui.CompactHeight)
-	nativeShowCompact(a.ctx, false)
+	a.win().ShowCompact(false)
 	return nil
 }
 
@@ -1476,7 +1579,9 @@ func widgetVisibilityTarget(currentMode string, visibility domain.VisibilityMode
 
 func (a *App) startNativeWindowMonitor() {
 	a.nativeMonitorOnce.Do(func() {
+		a.monitorDone = make(chan struct{})
 		go func() {
+			defer close(a.monitorDone)
 			ticker := time.NewTicker(500 * time.Millisecond)
 			defer ticker.Stop()
 			for {
@@ -1485,6 +1590,7 @@ func (a *App) startNativeWindowMonitor() {
 					return
 				case <-ticker.C:
 					active := a.runActive()
+					a.trackManagerGeometry()
 					_, _ = a.HandleNativeWindowState(active)
 					_ = a.ApplyWidgetVisibility(active)
 				}
@@ -1496,7 +1602,7 @@ func (a *App) startNativeWindowMonitor() {
 // HandleNativeWindowState lets the standard OS minimise button participate in
 // widget policy without recreating native window controls in HTML.
 func (a *App) HandleNativeWindowState(active bool) (string, error) {
-	if a.ctx == nil || !nativeWindowIsMinimised(a.ctx) {
+	if a.ctx == nil || !a.win().IsMinimised() {
 		return "", nil
 	}
 	a.mu.RLock()
@@ -1509,7 +1615,8 @@ func (a *App) HandleNativeWindowState(active bool) (string, error) {
 	if !shouldHandleMinimiseInApp(ui) {
 		return "", nil
 	}
-	runtime.WindowUnminimise(a.ctx)
+	a.win().Unminimise()
+	a.markLeftByPerson()
 	if err := a.SetWindowMode("compact_auto"); err != nil {
 		return "", err
 	}
@@ -1530,21 +1637,21 @@ func (a *App) SetCompactExpanded(expanded bool) error {
 	if expanded {
 		height = ui.CompactExpandedHeight
 	}
-	runtime.WindowSetMinSize(a.ctx, ui.CompactWidth, ui.CompactHeight)
-	runtime.WindowSetMaxSize(a.ctx, ui.CompactWidth, ui.CompactExpandedHeight)
-	runtime.WindowSetSize(a.ctx, ui.CompactWidth, height)
+	a.win().SetMinSize(ui.CompactWidth, ui.CompactHeight)
+	a.win().SetMaxSize(ui.CompactWidth, ui.CompactExpandedHeight)
+	a.win().SetSize(ui.CompactWidth, height)
 	return nil
 }
 
 func (a *App) WindowMinimise() {
 	if a.ctx != nil {
-		runtime.WindowMinimise(a.ctx)
+		a.win().Minimise()
 	}
 }
 
 func (a *App) WindowToggleMaximise() {
 	if a.ctx != nil {
-		runtime.WindowToggleMaximise(a.ctx)
+		a.win().ToggleMaximise()
 	}
 }
 
@@ -1552,6 +1659,7 @@ func (a *App) CloseWidget() error {
 	if a.ctx == nil {
 		return nil
 	}
+	a.markLeftByPerson()
 	return a.SetWindowMode("manager_hidden")
 }
 func (a *App) WindowClose() {
@@ -1563,6 +1671,7 @@ func (a *App) WindowClose() {
 		return
 	}
 	ui := safeUI(a.uiConfig())
+	a.markLeftByPerson()
 	if ui.WidgetMode == domain.VisibilityAlways || (ui.WidgetMode == domain.VisibilityWhenActive && a.runActive()) {
 		_ = a.SetWindowMode("compact_auto")
 		return
@@ -1578,7 +1687,7 @@ func (a *App) WindowSize() map[string]int {
 	if a.ctx == nil {
 		return map[string]int{"width": 0, "height": 0}
 	}
-	width, height := runtime.WindowGetSize(a.ctx)
+	width, height := a.win().Size()
 	return map[string]int{"width": width, "height": height}
 }
 
@@ -1589,12 +1698,9 @@ func (a *App) ResizeWindow(width int, height int) error {
 	a.mu.RLock()
 	mode := a.windowMode
 	a.mu.RUnlock()
-	minWidth, minHeight := 920, 560
-	if mode == "setup" {
-		minWidth, minHeight = 900, 810
-	}
-	if mode == "settings" {
-		minWidth, minHeight = 1160, 795
+	minWidth, minHeight := domain.MinManagerWidth, domain.MinManagerHeight
+	if mode == "setup" || mode == "settings" {
+		minWidth, minHeight = pageMinWidth, pageMinHeight
 	}
 	if width < minWidth {
 		width = minWidth
@@ -1608,7 +1714,7 @@ func (a *App) ResizeWindow(width int, height int) error {
 	if height > 1400 {
 		height = 1400
 	}
-	runtime.WindowSetSize(a.ctx, width, height)
+	a.win().SetSize(width, height)
 	return nil
 }
 
@@ -1628,7 +1734,7 @@ func (a *App) Quit() {
 		tray.stop()
 	}
 	if a.ctx != nil {
-		runtime.Quit(a.ctx)
+		a.win().Quit()
 		return
 	}
 	os.Exit(0)
@@ -1675,48 +1781,20 @@ func (a *App) activeManagerLocked() *manager.Manager {
 	return a.managers[a.projectRoot]
 }
 
+// captureWindowGeometry records where a window was left, as the user sees it.
+// A minimised window reports meaningless geometry, so it is never recorded; the
+// manager's last settled geometry is already kept by trackManagerGeometry.
 func (a *App) captureWindowGeometry(mode string) {
-	if a.ctx == nil || (mode != "compact" && mode != "manager") {
+	if a.ctx == nil || (mode != "compact" && mode != "manager") || a.win().IsMinimised() {
 		return
 	}
-	if nativeWindowIsMinimised(a.ctx) {
-		return
-	}
-	mgr := a.manager()
-	root := a.activeProjectRoot()
-	if mgr == nil || root == "" {
-		return
-	}
-	cfg := mgr.Config()
 	if mode == "compact" {
-		x, y := runtime.WindowGetPosition(a.ctx)
-		cfg.UI.CompactX = x
-		cfg.UI.CompactY = y
-		cfg.UI.CompactPositionSet = true
-	} else {
-		width, height := runtime.WindowGetSize(a.ctx)
-		if width < 920 || height < 560 {
-			return
-		}
-		cfg.UI.ManagerWidth = width
-		cfg.UI.ManagerHeight = height
-		x, y := runtime.WindowGetPosition(a.ctx)
-		if validX, validY, validWidth, validHeight, ok := nativeManagerGeometry(x, y, width, height, 920, 560, true); ok {
-			cfg.UI.ManagerX = validX
-			cfg.UI.ManagerY = validY
-			cfg.UI.ManagerWidth = validWidth
-			cfg.UI.ManagerHeight = validHeight
-			cfg.UI.ManagerPositionSet = true
-		} else if a.managerGeometryVisibleOnScreen(x, y, width, height) {
-			cfg.UI.ManagerX = x
-			cfg.UI.ManagerY = y
-			cfg.UI.ManagerPositionSet = true
-		} else {
-			cfg.UI.ManagerPositionSet = false
-		}
+		x, y := a.win().Position()
+		a.rememberCompact(x, y, true)
+		return
 	}
-	if err := config.Save(root, cfg); err == nil {
-		_ = mgr.UpdateConfig(cfg)
+	if geometry, ok := a.liveManagerGeometry(); ok {
+		a.rememberManager(geometry)
 	}
 }
 func (a *App) positionCompact(ui domain.UIConfig, height int) {
@@ -1728,17 +1806,17 @@ func (a *App) positionCompact(ui domain.UIConfig, height int) {
 		height = ui.CompactHeight
 	}
 
-	if x, y, ok := nativeCompactPosition(ui.CompactX, ui.CompactY, ui.CompactWidth, height, ui.CompactPositionSet); ok {
-		runtime.WindowSetPosition(a.ctx, x, y)
+	if x, y, ok := a.win().CompactPosition(ui.CompactX, ui.CompactY, ui.CompactWidth, height, ui.CompactPositionSet); ok {
+		a.win().SetPosition(x, y)
 		return
 	}
 	x := 16
 	y := 16
 	if ui.CompactPositionSet {
-		runtime.WindowSetPosition(a.ctx, ui.CompactX, ui.CompactY)
+		a.win().SetPosition(ui.CompactX, ui.CompactY)
 		return
 	}
-	screens, err := runtime.ScreenGetAll(a.ctx)
+	screens, err := a.win().Screens()
 	if err == nil && len(screens) > 0 {
 		chosen := screens[0]
 		for _, screen := range screens {
@@ -1755,7 +1833,7 @@ func (a *App) positionCompact(ui domain.UIConfig, height int) {
 			y = 16
 		}
 	}
-	runtime.WindowSetPosition(a.ctx, x, y)
+	a.win().SetPosition(x, y)
 }
 
 // positionCompactOnce supplies a predictable first location without fighting a
@@ -1773,7 +1851,7 @@ func (a *App) positionCompactOnce(ui domain.UIConfig, height int) {
 
 func (a *App) startTrayOnce() {
 	a.trayOnce.Do(func() {
-		tray, err := startNativeTray(a)
+		tray, err := launchTray(a)
 		if err != nil {
 			return
 		}
@@ -1813,12 +1891,7 @@ func safeUI(ui domain.UIConfig) domain.UIConfig {
 		}
 		ui.CompactExpandedHeight = ui.CompactHeight + 94
 	}
-	if ui.ManagerWidth < 1200 {
-		ui.ManagerWidth = 1250
-	}
-	if ui.ManagerHeight < 790 {
-		ui.ManagerHeight = 825
-	}
+	ui.ManagerWidth, ui.ManagerHeight = domain.NormaliseManagerSize(ui.ManagerWidth, ui.ManagerHeight)
 	if ui.LogRetentionDays <= 0 {
 		ui.LogRetentionDays = 7
 	}

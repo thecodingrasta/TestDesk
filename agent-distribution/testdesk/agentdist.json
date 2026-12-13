@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "defaultVersion": "1.46.0",
+  "defaultVersion": "1.50.0",
   "license": "GPL-3.0",
   "pluginRoot": "plugin",
   "skillsRoot": "plugin/skills",

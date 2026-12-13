@@ -108,7 +108,7 @@ jobs:
       - name: Install Linux runtime libraries only
         if: runner.os == 'Linux'
         timeout-minutes: 10
-        run: bash scripts/install_linux_deps.sh --runtime
+        run: bash scripts/install_linux_deps.sh --runtime --display
       - name: Ensure Windows WebView2 runtime
         if: runner.os == 'Windows'
         shell: pwsh
@@ -116,9 +116,9 @@ jobs:
       - name: Verify and exercise the downloaded package
         if: runner.os != 'Linux'
         run: python scripts/check_package.py --desktop-smoke
-      - name: Verify the downloaded Linux package
+      - name: Verify and exercise the downloaded Linux package
         if: runner.os == 'Linux'
-        run: python scripts/check_package.py
+        run: xvfb-run -a dbus-run-session -- python scripts/check_package.py --desktop-smoke
 
   draft:
     needs: [package, smoke]

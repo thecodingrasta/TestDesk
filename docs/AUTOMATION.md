@@ -6,7 +6,7 @@ What the GitHub Actions workflows do, and the repository settings they rely on. 
 
 | Workflow | Runs | Purpose |
 | --- | --- | --- |
-| [Native validation](../.github/workflows/ci.yml) | Pull requests, pushes to `main`, manual, and as the first step of a release | Tests and validates on Windows, Linux and both macOS architectures, with real-provider tests, a vulnerability scan and workflow linting |
+| [Native validation](../.github/workflows/ci.yml) | Pull requests, pushes to `main`, manual, and as the first step of a release | Tests and validates on Windows, Linux and both macOS architectures, with real-provider tests, a vulnerability scan and workflow linting. The packaged desktop is also run with several agents on several projects at once (scripts/desktop_stability.py), and an interface job audits the layout at every window size on Linux, Windows and macOS (scripts/ui-audit/audit.cjs, see [interface rules](DESIGN.md)) and runs the widget browser journey in Firefox and Chromium. Every platform runs the race detector and the packaged-desktop smoke (Linux under a virtual display) |
 | [Coverage](../.github/workflows/coverage.yml) | Pull requests, pushes to `main`, manual | Runs every Go test with the real tools, enforces the coverage floor, and on `main` publishes the README badge figure to the `badges` branch |
 | [Draft release](../.github/workflows/release.yml) | Manual, with an existing tag | Builds the packages, tests each download on a clean runner and creates a draft |
 | [CodeQL](../.github/workflows/codeql.yml) | Pull requests, pushes to `main`, weekly | Code scanning for Go, JavaScript and Python |

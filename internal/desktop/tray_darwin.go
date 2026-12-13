@@ -101,21 +101,5 @@ func (t *trayService) handleCommand(command int) {
 	if t.stopped.Load() {
 		return
 	}
-	switch command {
-	case 1:
-		_ = t.app.SetWindowMode("manager")
-	case 2:
-		_ = t.app.SetWindowMode("compact")
-		_ = t.app.ApplyWidgetVisibility(true)
-	case 3:
-		_ = t.app.SetWindowMode("setup")
-	case 4:
-		_, _ = t.app.Discover(false)
-	case 5:
-		_ = t.app.Control("pause")
-	case 6:
-		_ = t.app.Control("resume")
-	case 7:
-		t.app.Quit()
-	}
+	t.app.runTrayAction(trayAction(command))
 }

@@ -1,20 +1,72 @@
-// Optional Windows browser journey: node internal/desktop/testdata/widget_browser_journey.cjs
-// Uses the installed Edge and a disposable profile; no native desktop is started.
+// Browser journey for the compact controller and the manager's status handling.
+//
+//   node internal/desktop/testdata/widget_browser_journey.cjs
+//
+// The real index.html and app.js run in a headless browser against a faked
+// backend, and the page reports what it observed back to this script. It runs in
+// every browser it finds, in this order of preference: Firefox, then a
+// Chromium-family browser. Microsoft Edge is used only when TESTDESK_BROWSER_PATH
+// names it. With no browser installed the script says so and exits 0.
+//
+// TESTDESK_BROWSER_PATH selects one browser (Firefox or Chromium, by file name).
+// Nothing is started natively and nothing outside a disposable profile is touched.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
-const { pathToFileURL } = require('node:url');
-const { spawnSync } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
+const { resolveBrowser } = require('../../../scripts/screenshots/browser.cjs');
 
-const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'testdesk-widget-journey-'));
-try {
-  const assets = path.resolve(__dirname, '..', 'assets');
-  let html = fs.readFileSync(path.join(assets, 'index.html'), 'utf8');
-  html = html.replace('<head>', `<head><base href="${pathToFileURL(assets + path.sep).href}">`);
+const ASSETS = path.resolve(__dirname, '..', 'assets');
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.png': 'image/png', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.woff2': 'font/woff2' };
+
+function onPath(names) {
+  for (const dir of (process.env.PATH || '').split(path.delimiter)) {
+    for (const name of names) {
+      const candidate = path.join(dir, process.platform === 'win32' ? `${name}.exe` : name);
+      if (dir && fs.existsSync(candidate)) return candidate;
+    }
+  }
+  return null;
+}
+
+function findFirefox() {
+  const known = [
+    'C:\\Program Files\\Mozilla Firefox\\firefox.exe',
+    'C:\\Program Files (x86)\\Mozilla Firefox\\firefox.exe',
+    '/Applications/Firefox.app/Contents/MacOS/firefox',
+    '/usr/bin/firefox',
+    '/usr/lib/firefox/firefox',
+    '/snap/bin/firefox',
+  ];
+  return known.find((candidate) => fs.existsSync(candidate)) || onPath(['firefox']);
+}
+
+// Chromium-family only: Edge counts when it is named explicitly, never by default.
+function findChromium() {
+  const found = resolveBrowser();
+  if (!found || !fs.existsSync(found) || (/msedge/i.test(found) && !process.env.TESTDESK_BROWSER_PATH)) return null;
+  return found;
+}
+
+function browsersToRun() {
+  const chosen = process.env.TESTDESK_BROWSER_PATH;
+  if (chosen) return [{ name: /firefox/i.test(chosen) ? 'firefox' : 'chromium', path: chosen }];
+  const list = [];
+  const firefox = findFirefox();
+  if (firefox) list.push({ name: 'firefox', path: firefox });
+  const chromium = findChromium();
+  if (chromium) list.push({ name: 'chromium', path: chromium });
+  return list;
+}
+
+function fixtureHtml() {
+  let html = fs.readFileSync(path.join(ASSETS, 'index.html'), 'utf8');
+  html = html.replace('<head>', '<head><base href="/assets/">');
   const probe = `<script>
 window.addEventListener('load', () => setTimeout(async () => {
-  const record = value => { document.body.dataset.widgetProbe = btoa(unescape(encodeURIComponent(JSON.stringify(value)))); };
+  const record = value => { fetch('/result', { method: 'POST', body: JSON.stringify(value) }); };
   try {
     const startup = root => ({configured:true, projectRoot:root, projectName:root === 'A' ? 'Alpha' : 'Beta', ui:{widgetSize:'small',widgetMode:'always'}});
     const makeSnapshot = root => ({running:{id:root,currentIndex:0,total:1,passed:0,failed:0,items:[{status:'running',testName:'Test '+root}]},recentRuns:[],queuedCount:0});
@@ -85,19 +137,106 @@ window.addEventListener('load', () => setTimeout(async () => {
   } catch (error) { record({error:String(error),stack:error.stack}); }
 },0));
 </script>`;
-  html = html.replace('</body>', `${probe}</body>`);
-  const fixture = path.join(temp, 'fixture.html');
-  fs.writeFileSync(fixture, html);
-  const edge = process.env.TESTDESK_BROWSER_PATH || 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
-  const result = spawnSync(edge, ['--headless', '--disable-gpu', '--disable-background-networking', '--no-first-run', '--window-size=380,160', '--virtual-time-budget=3000', `--user-data-dir=${path.join(temp, 'profile')}`, '--dump-dom', pathToFileURL(fixture).href], { encoding: 'utf8', timeout: 30000, maxBuffer: 4000000 });
-  assert.equal(result.error, undefined, result.error?.message);
-  assert.equal(result.status, 0, `Edge exited ${result.status}`);
-  const match = result.stdout.match(/data-widget-probe="([^"]+)"/);
-  assert.ok(match, 'widget probe marker missing');
-  const observed = JSON.parse(Buffer.from(match[1], 'base64').toString('utf8'));
-  console.log(JSON.stringify(observed));
-  assert.equal(observed.error, undefined, observed.stack);
-  assert.deepEqual(observed, { idleProjectHidden:true,twoActiveProjectsVisible:true,before: 'Running', unavailable: 'Status unavailable', hidden: true, count: '—', badgeVisible: true, recovered: 'Running', selected: 'B', title: 'Test B', controls: [{root:'B',action:'pause'}], queued:'Queued', queuedTitle:'Tests queued', trackingQueued:true, paused:'Paused', terminal:{passed:'Passed',failed:'Failed',cancelled:'Stopped'}, trackingFinished:false,projectsUnavailable:true,unknownProjects:true,staleIndicatorsVisible:true,projectsRecovered:true,startupDoesNotBlock:true,startupRecovered:true,managerUnavailable:true,managerRecovered:true });
-} finally {
-  fs.rmSync(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  return html.replace('</body>', `${probe}</body>`);
 }
+
+// A tiny server gives the page a real origin: it serves the app's own files and
+// receives the observation. Both browsers behave the same against it.
+function serve(html) {
+  return new Promise((resolve) => {
+    let received;
+    const arrived = new Promise((done) => { received = done; });
+    const server = http.createServer((req, res) => {
+      if (req.method === 'POST' && req.url === '/result') {
+        const chunks = [];
+        req.on('data', (chunk) => chunks.push(chunk));
+        req.on('end', () => { res.end('ok'); received(Buffer.concat(chunks).toString('utf8')); });
+        return;
+      }
+      if (req.url === '/fixture.html') {
+        res.writeHead(200, { 'Content-Type': TYPES['.html'], 'Cache-Control': 'no-store' });
+        res.end(html);
+        return;
+      }
+      if (req.url.startsWith('/assets/')) {
+        const file = path.join(ASSETS, path.normalize(decodeURIComponent(req.url.slice('/assets/'.length).split('?')[0])));
+        if (file.startsWith(ASSETS) && fs.existsSync(file) && fs.statSync(file).isFile()) {
+          res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream' });
+          res.end(fs.readFileSync(file));
+          return;
+        }
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    server.listen(0, '127.0.0.1', () => resolve({ server, arrived, url: `http://127.0.0.1:${server.address().port}/fixture.html` }));
+  });
+}
+
+const FIREFOX_PREFS = [
+  'user_pref("browser.shell.checkDefaultBrowser", false);',
+  'user_pref("browser.startup.page", 0);',
+  'user_pref("datareporting.policy.dataSubmissionEnabled", false);',
+  'user_pref("toolkit.telemetry.enabled", false);',
+  'user_pref("app.update.auto", false);',
+  'user_pref("app.update.enabled", false);',
+  'user_pref("network.captive-portal-service.enabled", false);',
+  'user_pref("browser.aboutwelcome.enabled", false);',
+].join('\n');
+
+function launch(browser, url, profile) {
+  fs.mkdirSync(profile, { recursive: true });
+  let args;
+  if (browser.name === 'firefox') {
+    fs.writeFileSync(path.join(profile, 'user.js'), FIREFOX_PREFS);
+    args = ['--headless', '--no-remote', '--profile', profile, '--width', '380', '--height', '160', url];
+  } else {
+    args = ['--headless', '--disable-gpu', '--disable-background-networking', '--no-first-run', '--no-default-browser-check', '--window-size=380,160', `--user-data-dir=${profile}`, url];
+  }
+  return spawn(browser.path, args, { stdio: 'ignore', detached: process.platform !== 'win32' });
+}
+
+// Browsers start helper processes, so the whole tree is stopped.
+function stop(child) {
+  if (!child.pid) return;
+  if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+  else { try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); } }
+}
+
+const EXPECTED = { idleProjectHidden:true,twoActiveProjectsVisible:true,before: 'Running', unavailable: 'Status unavailable', hidden: true, count: '—', badgeVisible: true, recovered: 'Running', selected: 'B', title: 'Test B', controls: [{root:'B',action:'pause'}], queued:'Queued', queuedTitle:'Tests queued', trackingQueued:true, paused:'Paused', terminal:{passed:'Passed',failed:'Failed',cancelled:'Stopped'}, trackingFinished:false,projectsUnavailable:true,unknownProjects:true,staleIndicatorsVisible:true,projectsRecovered:true,startupDoesNotBlock:true,startupRecovered:true,managerUnavailable:true,managerRecovered:true };
+
+async function journey(browser) {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'testdesk-widget-journey-'));
+  const { server, arrived, url } = await serve(fixtureHtml());
+  const child = launch(browser, url, path.join(temp, 'profile'));
+  let launchError;
+  child.on('error', (error) => { launchError = error; });
+  try {
+    const raw = await Promise.race([
+      arrived,
+      new Promise((resolve) => setTimeout(() => resolve(null), 60000)),
+    ]);
+    assert.equal(launchError, undefined, launchError?.message);
+    assert.ok(raw, `${browser.name}: the page never reported back (${browser.path})`);
+    const observed = JSON.parse(raw);
+    assert.equal(observed.error, undefined, observed.stack);
+    assert.deepEqual(observed, EXPECTED, `${browser.name} observed something different`);
+    console.log(`${browser.name}: ${browser.path}\n  every check passed`);
+  } finally {
+    stop(child);
+    server.close();
+    fs.rmSync(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+  }
+}
+
+(async () => {
+  const browsers = browsersToRun();
+  if (!browsers.length) {
+    console.log('No Firefox or Chromium-family browser was found, so the widget journey was not run. Install Firefox or set TESTDESK_BROWSER_PATH.');
+    return;
+  }
+  for (const browser of browsers) await journey(browser);
+})().catch((error) => {
+  console.error(error.stack || error);
+  process.exit(1);
+});

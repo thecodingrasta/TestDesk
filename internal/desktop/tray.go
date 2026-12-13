@@ -69,42 +69,22 @@ func (t *trayService) onReady() {
 	systray.AddSeparator()
 	quit := systray.AddMenuItem("Exit TestDesk", "Quit TestDesk completely")
 
-	go func() {
-		for range open.ClickedCh {
-			_ = t.app.SetWindowMode("manager")
-		}
-	}()
-	go func() {
-		for range controller.ClickedCh {
-			_ = t.app.SetWindowMode("compact")
-			_ = t.app.ApplyWidgetVisibility(true)
-		}
-	}()
-	go func() {
-		for range projects.ClickedCh {
-			_ = t.app.SetWindowMode("setup")
-		}
-	}()
-	go func() {
-		for range refresh.ClickedCh {
-			_, _ = t.app.Discover(false)
-		}
-	}()
-	go func() {
-		for range pause.ClickedCh {
-			_ = t.app.Control("pause")
-		}
-	}()
-	go func() {
-		for range resume.ClickedCh {
-			_ = t.app.Control("resume")
-		}
-	}()
-	go func() {
-		for range quit.ClickedCh {
-			t.app.Quit()
-		}
-	}()
+	t.forward(open.ClickedCh, trayOpenManager)
+	t.forward(controller.ClickedCh, trayShowController)
+	t.forward(projects.ClickedCh, trayShowProjects)
+	t.forward(refresh.ClickedCh, trayRefresh)
+	t.forward(pause.ClickedCh, trayPause)
+	t.forward(resume.ClickedCh, trayResume)
+	t.forward(quit.ClickedCh, trayQuit)
 
 	close(t.ready)
+}
+
+// forward runs action for every click until the menu is torn down and the channel closes.
+func (t *trayService) forward(clicks <-chan struct{}, action trayAction) {
+	go func() {
+		for range clicks {
+			t.app.runTrayAction(action)
+		}
+	}()
 }

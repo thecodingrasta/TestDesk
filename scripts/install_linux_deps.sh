@@ -2,16 +2,25 @@
 # Install the GTK and WebKit packages for the Linux desktop (Ubuntu 24.04 package names).
 #   install_linux_deps.sh            build dependencies (headers and compilers)
 #   install_linux_deps.sh --runtime  only the libraries a downloaded package needs to run
+#   install_linux_deps.sh --display  a virtual display and a session bus, so the packaged desktop
+#                                    can start on a runner with no screen (xvfb-run, dbus-run-session)
+#   The two narrow modes can be given together.
 #
 # A hosted-runner mirror stall once held a bare `apt-get` for 24 minutes and consumed the whole
 # job budget. Each apt call is therefore bounded, and the pair is retried a few times.
 set -euo pipefail
 
-case "${1:-}" in
-  '') packages=(build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev) ;;
-  --runtime) packages=(libgtk-3-0t64 libwebkit2gtk-4.1-0 libayatana-appindicator3-1) ;;
-  *) echo "usage: $0 [--runtime]" >&2; exit 2 ;;
-esac
+packages=()
+if (($# == 0)); then
+  packages=(build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev)
+fi
+for mode in "$@"; do
+  case "$mode" in
+    --runtime) packages+=(libgtk-3-0t64 libwebkit2gtk-4.1-0 libayatana-appindicator3-1) ;;
+    --display) packages+=(xvfb xauth dbus-daemon) ;;
+    *) echo "usage: $0 [--runtime] [--display]" >&2; exit 2 ;;
+  esac
+done
 
 export DEBIAN_FRONTEND=noninteractive
 attempts=3

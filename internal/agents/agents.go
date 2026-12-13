@@ -36,13 +36,17 @@ const (
 )
 
 type Workspace struct {
-	ID             TargetID `json:"id"`
-	Name           string   `json:"name"`
-	Description    string   `json:"description"`
-	Scope          string   `json:"scope"`
-	ConfigPath     string   `json:"configPath"`
-	Detected       bool     `json:"detected"`
-	Installed      bool     `json:"installed"`
+	ID          TargetID `json:"id"`
+	Name        string   `json:"name"`
+	Description string   `json:"description"`
+	Scope       string   `json:"scope"`
+	ConfigPath  string   `json:"configPath"`
+	Detected    bool     `json:"detected"`
+	Installed   bool     `json:"installed"`
+	// Health is the working state of the TestDesk entry; HealthDetail explains it.
+	// Manual-only targets have neither.
+	Health         Health   `json:"health,omitempty"`
+	HealthDetail   string   `json:"healthDetail,omitempty"`
 	CanInstall     bool     `json:"canInstall"`
 	ManualOnly     bool     `json:"manualOnly,omitempty"`
 	BackupPath     string   `json:"backupPath,omitempty"`
@@ -90,6 +94,9 @@ func (i Installer) Detect() ([]Workspace, error) {
 		workspaces[idx].CommandPreview = i.command()
 		if workspaces[idx].CanInstall {
 			workspaces[idx].CanInstall = strings.TrimSpace(i.ProjectRoot) != "" && strings.TrimSpace(i.BinaryPath) != ""
+		}
+		if !workspaces[idx].ManualOnly {
+			workspaces[idx].Health, workspaces[idx].HealthDetail = i.assess(workspaces[idx])
 		}
 	}
 	return workspaces, nil

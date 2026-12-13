@@ -59,6 +59,25 @@ Add `<that directory>/node/node_modules/.bin` to PATH. Set `TESTDESK_REAL_CARGO_
 - Update user documentation when commands, configuration or behaviour change.
 - Keep binaries, caches, logs, local preferences, screenshots and private notes out of Git. `python scripts/check_repository.py` and `git diff --check` catch most of it.
 
+## Changing the interface
+
+Read [interface rules](docs/DESIGN.md) first. It sets the window and layout rules, and a script checks them. After a change to internal/desktop/assets/ or the window code:
+
+```bash
+node scripts/ui-audit/audit.cjs            # layout, overlap, clipping, target size and names at every window size
+node scripts/screenshots/capture.cjs --check
+```
+
+Add a screen to the audit when you add a screen, and check that the audit still fails on a deliberately broken layout (the document shows how). Look at the real window at its default and minimum sizes before you open a pull request, because the audit stands in for a display and does not replace one.
+
+The compact controller and the manager's status handling also have a browser journey. It loads the real page against a faked backend and checks what a person would see, in every browser it finds:
+
+```bash
+node internal/desktop/testdata/widget_browser_journey.cjs
+```
+
+It tries Firefox first, then a Chromium-family browser (the Playwright headless shell, Chrome or Chromium). Microsoft Edge is used only when `TESTDESK_BROWSER_PATH` names it. With no browser installed it says so and exits 0. CI runs it on Linux, Windows and macOS.
+
 ## Coverage
 
 The [Coverage workflow](docs/RELEASING.md) measures Go statement coverage on Linux with every real-tool test enabled and feeds the README badge. To measure locally:
@@ -70,6 +89,8 @@ python scripts/coverage_functions.py coverage.out --top 20 --path internal/manag
 ```
 
 `coverage_report.py` counts statements in the profile itself because `go tool cover -func` leaves out files behind build tags. A local run without the real tools reports less than CI. Windows-only and macOS-only files count only on their own platform. Add tests that assert behaviour; a test that only executes lines does not count as coverage worth having. `scripts/coverage_floor.txt` is the enforced minimum and only goes up.
+
+Windows, Linux and macOS run the same checks in CI: the Go and JavaScript suites, the race detector, the packaged desktop started and driven over MCP (on Linux under a virtual display), the multi-project stability check, the layout audit and the browser journey. A change to a platform-specific file (`*_windows.go`, `*_darwin.go`, `tray_*.go`, `notify_*.go`) should come with a test that runs on the other platforms for the part that is not platform-specific, as `tray_actions_test.go` does for the tray menu.
 
 A new provider needs tests for discovery, exact selection, passing, failing and skipped outcomes, missing or malformed reports, and paths with spaces. Say which framework versions and platforms you ran. A parser fixture alone doesn't show a framework works.
 

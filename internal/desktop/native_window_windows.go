@@ -10,6 +10,9 @@ import (
 	"unsafe"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
+	xwindows "golang.org/x/sys/windows"
+
+	"github.com/thecodingrasta/testdesk/internal/domain"
 )
 
 const (
@@ -17,8 +20,11 @@ const (
 	windowFrameMask   = uintptr(0x00CF0000)
 	frameChangedFlags = uintptr(0x0027) // NOMOVE | NOSIZE | NOZORDER | FRAMECHANGED
 	roundedCorner     = uint32(2)
-	showNoActivate    = uintptr(4)
-	noActivateFlags   = uintptr(0x0057) // NOSIZE | NOMOVE | NOZORDER | NOACTIVATE | SHOWWINDOW
+	doNotRoundCorner  = uint32(1)
+	// transparentWindowBuild is the first Windows 11 build with system backdrop types.
+	transparentWindowBuild = 22621
+	showNoActivate         = uintptr(4)
+	noActivateFlags        = uintptr(0x0057) // NOSIZE | NOMOVE | NOZORDER | NOACTIVATE | SHOWWINDOW
 )
 
 var (
@@ -112,6 +118,46 @@ func nativeSetCompactFrame(_ context.Context, compact bool, width int, height in
 	dwmSetWindowAttribute.Call(hwnd, 33, uintptr(unsafe.Pointer(&corner)), unsafe.Sizeof(corner))
 }
 
+// nativeSetSplashFrame removes the native frame from the startup card, or puts it
+// back. The card draws its own rounded corners and shadow, so the system must not
+// round or clip the window as well. The window keeps its Wails-created style set,
+// which is why the frame can return when the manager opens.
+func nativeSetSplashFrame(_ context.Context, on bool) {
+	hwnd := testDeskWindowHandle()
+	if hwnd == 0 {
+		return
+	}
+	if style, _, _ := getWindowLongPtrW.Call(hwnd, windowStyleIndex); style != 0 {
+		if on {
+			style &^= windowFrameMask
+		} else {
+			style |= windowFrameMask
+		}
+		setWindowLongPtrW.Call(hwnd, windowStyleIndex, style)
+		setWindowPos.Call(hwnd, 0, 0, 0, 0, 0, frameChangedFlags)
+	}
+	corner := roundedCorner
+	if on {
+		corner = doNotRoundCorner
+	}
+	dwmSetWindowAttribute.Call(hwnd, 33, uintptr(unsafe.Pointer(&corner)), unsafe.Sizeof(corner))
+}
+
+// nativeSplashStyle chooses how the startup card appears. A see-through window
+// needs the Windows 11 backdrop support Wails uses for translucency; earlier
+// versions would blur whatever is behind the window instead, so they get a plain
+// borderless card.
+func nativeSplashStyle() string {
+	if windowsBuild() >= transparentWindowBuild {
+		return splashFloating
+	}
+	return splashPlain
+}
+
+func windowsBuild() uint32 {
+	return xwindows.RtlGetVersion().BuildNumber
+}
+
 func nativeShowCompact(ctx context.Context, activate bool) {
 	if activate {
 		runtime.WindowShow(ctx)
@@ -186,16 +232,16 @@ func nativeCompactPosition(x int, y int, width int, height int, persisted bool) 
 // work areas without trusting stale raw coordinates.
 func nativeManagerGeometry(x int, y int, width int, height int, minWidth int, minHeight int, persisted bool) (int, int, int, int, bool) {
 	if width <= 0 {
-		width = 1250
+		width = domain.DefaultManagerWidth
 	}
 	if height <= 0 {
-		height = 825
+		height = domain.DefaultManagerHeight
 	}
 	if minWidth <= 0 {
-		minWidth = 920
+		minWidth = domain.MinManagerWidth
 	}
 	if minHeight <= 0 {
-		minHeight = 560
+		minHeight = domain.MinManagerHeight
 	}
 	if width < minWidth {
 		width = minWidth
@@ -263,4 +309,16 @@ func nativeManagerGeometry(x int, y int, width int, height int, minWidth int, mi
 		y = maxY
 	}
 	return x, y, width, height, true
+}
+
+// nativeShowManagerInBackground shows the manager without activating it, so a
+// window returning on its own never takes the keyboard from the user.
+func nativeShowManagerInBackground(ctx context.Context) {
+	hwnd := testDeskWindowHandle()
+	if hwnd == 0 {
+		runtime.WindowShow(ctx)
+		return
+	}
+	showWindow.Call(hwnd, showNoActivate)
+	setWindowPos.Call(hwnd, 0, 0, 0, 0, 0, noActivateFlags)
 }

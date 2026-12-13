@@ -70,6 +70,10 @@ export function Quit() {
   return window['go']['desktop']['App']['Quit']();
 }
 
+export function Overview() {
+  return window['go']['desktop']['App']['Overview']();
+}
+
 export function RefreshProject(arg1, arg2) {
   return window['go']['desktop']['App']['RefreshProject'](arg1, arg2);
 }
@@ -126,12 +130,20 @@ export function Snapshot(arg1) {
   return window['go']['desktop']['App']['Snapshot'](arg1);
 }
 
+export function SplashStyle() {
+  return window['go']['desktop']['App']['SplashStyle']();
+}
+
 export function Startup() {
   return window['go']['desktop']['App']['Startup']();
 }
 
 export function SwitchProject(arg1, arg2) {
   return window['go']['desktop']['App']['SwitchProject'](arg1, arg2);
+}
+
+export function TestStatuses() {
+  return window['go']['desktop']['App']['TestStatuses']();
 }
 
 export function WindowClose() {

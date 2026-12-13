@@ -57,12 +57,12 @@ function buildFixtures(now = new Date()) {
     testCase('go', 'Go', 'go', 'unit', 'TestBridgeDiscoveryProgressAndCancellation', 'internal/mcpbridge', 'passed', { lastDurationMillis: 3710, lastRunId: 'run-live' }),
     testCase('go', 'Go', 'go', 'unit', 'TestDiscoveryFailureRetainsPreviousProviderCatalog', 'internal/runner', 'passed', { lastDurationMillis: 842, lastRunId: 'run-live' }),
     testCase('go', 'Go', 'go', 'unit', 'TestDiscoveryPersistsTestsAfterLongOutputLine', 'internal/runner', 'passed', { lastDurationMillis: 615, lastRunId: 'run-live' }),
-    testCase('go', 'Go', 'go', 'unit', 'TestDiagnosticsRejectsRunPathTraversal', 'internal/manager', 'unknown'),
+    testCase('go', 'Go', 'go', 'unit', 'TestDiagnosticsRejectsRunPathTraversal', 'internal/manager', 'skipped', { lastDurationMillis: 12, lastRunId: 'run-live', lastFailure: 'skipped by user' }),
     testCase('go', 'Go', 'go', 'unit', 'TestRerunProviderWideScopeFailsClosed', 'internal/manager', 'unknown'),
     testCase('dotnet', '.NET (xUnit)', 'dotnet', 'unit', 'TestDuplicateDotNetCaseCannotBeTargeted', 'SampleSuite', 'unknown'),
     testCase('dotnet', '.NET (xUnit)', 'dotnet', 'unit', 'TestDotNetAdapterFailurePreservesPreviousCatalog', 'SampleSuite', 'unknown'),
     testCase('cargo', 'Cargo', 'cargo', 'integration', 'TestCargoIncompleteDiscoveryRetainsPriorCatalog', 'cargo_discovery', 'unknown'),
-    testCase('cargo', 'Cargo', 'cargo', 'integration', 'TestCargoPartialOutputDoesNotPersistPassingEvidence', 'cargo_partial_output', 'unknown'),
+    testCase('cargo', 'Cargo', 'cargo', 'integration', 'TestCargoPartialOutputDoesNotPersistPassingEvidence', 'cargo_partial_output', 'failed', { lastDurationMillis: 5230, lastRunId: 'run-failed', lastFailure: 'expected 2 cargo targets after partial output, found 3' }),
   ];
 
   const workcopyProviders = [
@@ -189,13 +189,59 @@ function buildFixtures(now = new Date()) {
     generatedAt: now.toISOString(),
   });
 
-  const mcpTargets = [
-    { id: 'codex', name: 'Codex', description: 'OpenAI Codex CLI / IDE extension stdio MCP configuration.', scope: 'User config', configPath: '~/.codex/config.toml', detected: true, installed: true, canInstall: true, commandPreview: ['testdesk', 'mcp'], manual: '[mcp_servers.testdesk]\ncommand = "C:\\\\Tools\\\\TestDesk\\\\TestDesk.exe"\nargs = ["mcp"]\nenabled = true\nstartup_timeout_sec = 20\ntool_timeout_sec = 600\n', notes: [], manualOnly: false },
-    { id: 'claude-code', name: 'Claude Code', description: 'Anthropic Claude Code CLI', scope: 'Project config', configPath: '.mcp.json', detected: true, installed: false, canInstall: true, commandPreview: ['testdesk', 'mcp'], manual: '{\n  "mcpServers": {\n    "testdesk": {\n      "command": "C:\\\\Tools\\\\TestDesk\\\\TestDesk.exe",\n      "args": ["mcp"]\n    }\n  }\n}', notes: [], manualOnly: false },
-    { id: 'opencode', name: 'OpenCode', description: 'OpenCode terminal agent', scope: 'Project config', configPath: 'opencode.json', detected: false, installed: false, canInstall: true, commandPreview: ['testdesk', 'mcp'], manual: 'Add a local MCP entry to opencode.json.', notes: [], manualOnly: false },
-    { id: 'antigravity', name: 'Antigravity', description: 'Google Antigravity agent IDE', scope: 'User config', configPath: '~/.gemini/config/mcp_config.json', detected: false, installed: false, canInstall: true, commandPreview: ['testdesk', 'mcp'], manual: 'Add a local MCP entry to mcp_config.json.', notes: [], manualOnly: false },
-  ];
+  // A project whose Go packages exit non-zero while listing, but whose tests are all listed.
+  const noticeSnapshot = {
+    ...snapshot(testdeskTests, null, []),
+    discoveryState: 'completed',
+    discoveryError: 'go-test: 2 packages exited non-zero while listing; 106 tests still listed',
+    discoveryIssues: [{
+      providerId: 'go', providerName: 'Go', code: 'listed_with_failure', severity: 'warning',
+      summary: '2 packages exited non-zero while listing; 106 tests still listed',
+      hint: "Usually a TestMain that enforces a gate. The tests are included; run them to see the gate's verdict.",
+      detail: 'example/internal/server: MCP tools never called by a test: tool_status, tool_sync\nexample/tests/acceptance: CLI commands never run by an acceptance test: create, destroy',
+      listed: 106,
+    }],
+  };
 
+  // A project where most providers failed for one reason and one for another.
+  const sdkHint = 'Only the .NET runtime is installed (C:\\Program Files\\dotnet). Install a .NET SDK from https://dot.net, or set DOTNET_ROOT to an installation that includes one.';
+  const sdkProviders = ['Billing', 'Catalog', 'Checkout', 'Customers', 'Inventory', 'Orders', 'Payments', 'Pricing', 'Search', 'Shipping', 'Tax', 'Identity'];
+  const problemsSnapshot = {
+    ...snapshot([], null, []),
+    discoveryState: 'failed',
+    discoveryError: '13 of 13 providers reported problems: .NET SDK not found (12); Exited with code 1',
+    discoveryIssues: [
+      ...sdkProviders.map((name) => ({
+        providerId: `dotnet-${name.toLowerCase()}`, providerName: `.NET: ${name}.Tests`, code: 'dotnet_sdk_missing', severity: 'error',
+        summary: '.NET SDK not found', hint: sdkHint,
+      })),
+      {
+        providerId: 'go-test', providerName: 'Go test', code: 'exit_nonzero', severity: 'error', summary: 'Exited with code 1',
+        hint: "Run the provider's discovery command in a terminal to see the full output.",
+        detail: '# example/internal/store\ninternal/store/store.go:41:2: undefined: Open\nFAIL\texample/internal/store [build failed]',
+      },
+    ],
+  };
+
+  // One agent in each state the Agent Integrations list can show, so the list is
+  // long enough to scroll and the states can be seen side by side.
+  const exe = 'C:\\\\Tools\\\\TestDesk\\\\TestDesk.exe';
+  const jsonManual = `{\n  "mcpServers": {\n    "testdesk": {\n      "command": "${exe}",\n      "args": ["mcp"]\n    }\n  }\n}`;
+  const mcpTarget = (id, name, description, scope, configPath, state, healthDetail = '') => ({
+    id, name, description, scope, configPath,
+    detected: state !== 'available', installed: ['active', 'misconfigured', 'broken'].includes(state),
+    health: state, healthDetail, canInstall: true, commandPreview: ['TestDesk.exe', 'mcp'],
+    manual: id === 'codex' ? `[mcp_servers.testdesk]\ncommand = "${exe}"\nargs = ["mcp"]\nenabled = true\nstartup_timeout_sec = 20\ntool_timeout_sec = 600\n` : jsonManual,
+    notes: [], manualOnly: false,
+  });
+  const mcpTargets = [
+    mcpTarget('claude', 'Claude (Desktop & Code)', 'Anthropic Claude Code (.mcp.json) & Claude Desktop application configuration.', 'Project & User config', '.mcp.json / claude_desktop_config.json', 'active'),
+    mcpTarget('codex', 'Codex', 'OpenAI Codex CLI / IDE extension stdio MCP configuration.', 'User config', '~/.codex/config.toml', 'misconfigured', 'The entry is switched off in this workspace\'s config. Enable it there or reinstall.'),
+    mcpTarget('cursor-gemini', 'Antigravity & Cursor', 'Google Antigravity / Gemini (~/.gemini/config/mcp_config.json) & Cursor IDE (.cursor/mcp.json).', 'Project & User config', 'mcp_config.json / .cursor/mcp.json', 'broken', 'D:\\Old\\TestDesk\\TestDesk.exe was not found, so this workspace cannot start TestDesk. Reinstall to point it at this copy.'),
+    mcpTarget('windsurf', 'Windsurf / Cascade', 'Codeium Windsurf IDE & Cascade MCP server configuration.', 'User config', '~/.codeium/windsurf/mcp_config.json', 'detected', 'TestDesk is not set up for this workspace yet.'),
+    mcpTarget('cline', 'VS Code / GitHub Copilot (.vscode/mcp.json)', 'VS Code workspace MCP configuration (.vscode/mcp.json) using the servers schema.', 'Project config', '.vscode/mcp.json', 'detected', 'TestDesk is not set up for this workspace yet.'),
+    mcpTarget('opencode', 'OpenCode', 'Project opencode.json local MCP server configuration.', 'Project config', 'opencode.json', 'available', 'This workspace was not found on this machine.'),
+  ];
   const activeProjectsList = projects.map((p) => ({ root: p.root, name: p.name, active: true, configured: true, providerCount: p.providerCount, testCount: p.testCount, lastOpened: p.lastOpened }));
 
   return {
@@ -208,6 +254,8 @@ function buildFixtures(now = new Date()) {
     liveSnapshot: snapshot(testdeskTests, liveRun, []),
     failedSnapshot: snapshot(testdeskTests, null, [failedRun]),
     idleSnapshot: snapshot(testdeskTests, null, []),
+    noticeSnapshot,
+    problemsSnapshot,
     runLogs,
     workcopyProviders,
     workcopyTests,
@@ -220,16 +268,16 @@ const SHOTS = [
   {
     name: 'manager-overview',
     description: 'Main manager with the discovered test inventory and no active run',
-    width: 1280,
-    height: 820,
+    width: 940,
+    height: 620,
     snapshot: 'idle',
     js: `await setMode('manager'); await refresh(true); setRunPane('active'); renderManager();`,
   },
   {
     name: 'manager-live-output',
     description: 'Active run details alongside colour-formatted output below the test list',
-    width: 1280,
-    height: 820,
+    width: 940,
+    height: 620,
     snapshot: 'live',
     js: `
       await setMode('manager');
@@ -242,7 +290,8 @@ const SHOTS = [
       const details = document.getElementById('runDetailsPanel');
       if (!details || !details.textContent.includes('Up next') || !details.textContent.includes('Current command')) throw new Error('run details do not show execution context');
       const outputHeight = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--live-output-height'));
-      if (outputHeight !== 220) throw new Error('unexpected live output height: ' + outputHeight);
+      // The default is 220px, reduced when the window leaves less room beside the list.
+      if (!(outputHeight >= 140 && outputHeight <= 220)) throw new Error('unexpected live output height: ' + outputHeight);
       if (!document.querySelector('.log-line.pass')) throw new Error('passed output is not colour classified');
       document.getElementById('liveOutputToggle').click();
       await new Promise(resolve => setTimeout(resolve, 50));
@@ -255,12 +304,118 @@ const SHOTS = [
   {
     name: 'manager-recent-failure',
     description: 'Manager window showing a failed run on the Recent Runs tab',
-    width: 1280,
-    height: 820,
+    width: 940,
+    height: 620,
     snapshot: 'failed',
     js: `await setMode('manager'); await refresh(true); setRunPane('recent'); renderManager();`,
   },
   {
+    name: 'manager-discovery-notice',
+    description: 'A notice above the list: tests were listed, but a package exited non-zero while listing',
+    width: 940,
+    height: 620,
+    snapshot: 'notice',
+    js: `
+      await setMode('manager'); await refresh(true); renderManager();
+      const banner = document.getElementById('discoveryBanner');
+      if (banner.classList.contains('hidden')) throw new Error('the discovery notice is not visible');
+      if (!banner.classList.contains('notice')) throw new Error('a warning-only discovery must use the quiet notice style');
+      if (document.getElementById('discoveryBannerSummary').textContent.length > 120) throw new Error('the notice is not a short sentence');
+    `,
+  },
+  {
+    name: 'manager-discovery-problems',
+    description: 'Every provider failed: one grouped cause above an explanatory empty list, not a wall of text',
+    width: 940,
+    height: 620,
+    snapshot: 'problems',
+    js: `
+      await setMode('manager'); await refresh(true); renderManager();
+      const banner = document.getElementById('discoveryBanner');
+      if (banner.classList.contains('hidden') || !banner.classList.contains('error')) throw new Error('the problems notice is not shown as an error');
+      const summary = document.getElementById('discoveryBannerSummary').textContent;
+      if (summary.length > 120 || !summary.includes('.NET SDK not found')) throw new Error('the notice should name one grouped cause concisely: ' + summary);
+      if (!document.getElementById('testGroups').textContent.includes('notice above')) throw new Error('the empty list does not point at the notice');
+      if (document.getElementById('toast') && !document.getElementById('toast').classList.contains('hidden')) throw new Error('a toast is showing; the notice replaces it');
+    `,
+  },
+  {
+    name: 'discovery-details',
+    description: 'Details dialog: causes grouped, affected providers as chips, one action per cause',
+    width: 940,
+    height: 620,
+    snapshot: 'problems',
+    js: `
+      await setMode('manager'); await refresh(true); renderManager();
+      document.getElementById('discoveryDetailsBtn').click();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const dialog = document.getElementById('discoveryDialog');
+      if (!dialog.open) throw new Error('the details dialog did not open');
+      const groups = dialog.querySelectorAll('.discovery-group');
+      if (groups.length !== 2) throw new Error('expected 2 grouped causes, found ' + groups.length);
+      if (!groups[0].textContent.includes('12 providers')) throw new Error('the 12 identical failures were not grouped');
+      if (document.activeElement && document.activeElement.textContent.trim() !== 'Close') throw new Error('focus should start on Close, not on ' + document.activeElement.tagName + ' ' + document.activeElement.textContent.trim());
+      const box = dialog.getBoundingClientRect();
+      if (box.bottom > window.innerHeight || box.top < 0) throw new Error('the dialog overflows the window');
+    `,
+  },
+  {
+    name: 'startup-loading',
+    description: 'The startup card: a small borderless window that floats over the desktop, shown here on a stand-in desktop',
+    width: 648,
+    height: 418,
+    snapshot: 'idle',
+    js: `
+      const root = document.documentElement;
+      root.dataset.splash = 'floating';
+      root.classList.add('boot');
+      root.style.setProperty('background', 'radial-gradient(120% 120% at 20% 10%, #3b4a7a 0%, #1c2540 55%, #121829 100%)', 'important');
+      lastView = '';
+      presentLoading({ active: true, operation: 'startup', title: 'Opening your project', detail: 'TestDesk', percent: 42 });
+      applyMode('loading');
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const card = document.querySelector('.splash-card').getBoundingClientRect();
+      if (Math.abs(card.width - 560) > 1 || Math.abs(card.height - 330) > 1) throw new Error('the startup card is ' + Math.round(card.width) + 'x' + Math.round(card.height) + ', not 560x330');
+      if (card.left < 40 || card.top < 40 || window.innerWidth - card.right < 40 || window.innerHeight - card.bottom < 40) throw new Error('the card has no room around it for its shadow');
+    `,
+  },
+  {
+    name: 'loading-overlay',
+    description: 'Loading after startup: a small card over the screen that was already open',
+    width: 940,
+    height: 620,
+    snapshot: 'idle',
+    js: `
+      await setMode('manager'); await refresh(true);
+      presentLoading({ active: true, operation: 'switch-project', title: 'Loading project workspace', detail: 'Workcopy', percent: 40 });
+      applyMode('loading');
+      await new Promise((resolve) => setTimeout(resolve, 450));
+      if (document.getElementById('manager').classList.contains('hidden')) throw new Error('the open screen was blanked while loading');
+      if (document.getElementById('splash').classList.contains('hidden')) throw new Error('the loading card never appeared');
+    `,
+  },
+  {
+    name: 'manager-test-results',
+    description: 'Test list after a run: an icon and a colour rail per result, and a tooltip with the full text',
+    width: 1157,
+    height: 770,
+    snapshot: 'failed',
+    js: `
+      await setMode('manager'); await refresh(true);
+      const failedRow = [...document.querySelectorAll('.status-icon.failed')][0];
+      if (!failedRow) throw new Error('no failed test is shown');
+      if ([...document.querySelectorAll('.test-row')].some((row) => /Not run/.test(row.textContent))) throw new Error('the repeated Not run text is back in the list');
+      // Give the list the room: collapse the output panel, then bring the failed test into view.
+      const toggle = document.getElementById('liveOutputToggle');
+      if (toggle && toggle.getAttribute('aria-expanded') === 'true') toggle.click();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      failedRow.scrollIntoView({ block: 'center' });
+      // Scroll events arrive after the scroll, and a scroll hides the tooltip, so let them land first.
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      showTip(tipFor(failedRow));
+      if (document.getElementById('tip').hidden) throw new Error('the status tooltip did not open');
+    `,
+  },  {
     name: 'compact-running',
     description: 'Compact controller while one project runs its tests',
     width: 480,
@@ -287,16 +442,16 @@ const SHOTS = [
   {
     name: 'projects',
     description: 'Projects page listing the connected TestDesk and Workcopy workspaces',
-    width: 1280,
-    height: 820,
+    width: 940,
+    height: 620,
     snapshot: 'idle',
     js: `await setMode('setup');`,
   },
   {
     name: 'settings-general',
     description: 'Settings, General tab: compact controller, styled preferences and Reset Position',
-    width: 1280,
-    height: 820,
+    width: 940,
+    height: 620,
     snapshot: 'idle',
     js: `
       await setMode('settings');
@@ -304,7 +459,10 @@ const SHOTS = [
       const reset = document.getElementById('resetWidgetBtn');
       const pinRow = document.querySelector('.pin-control-row');
       if (reset.textContent.trim() !== 'Reset Position') throw new Error('reset button label was not updated');
-      if (!pinRow || !pinRow.contains(document.getElementById('topmostModeSelect')) || !pinRow.contains(reset)) throw new Error('reset button is not beside the Pin to top selector');
+      if (!pinRow || !pinRow.contains(document.getElementById('topmostModeSelect')) || !pinRow.contains(reset)) throw new Error('reset button is not beside the Keep controller on top selector');
+      const select = document.getElementById('topmostModeSelect').getBoundingClientRect();
+      if (select.width < 150) throw new Error('the Keep controller on top selector is only ' + Math.round(select.width) + 'px wide, so its options are clipped');
+      if (!document.getElementById('topmostHint').textContent.includes('never stays on top')) throw new Error('the setting does not say that it only applies to the compact controller');
       const checkbox = document.getElementById('minimiseToTrayToggle');
       const checkboxStyle = getComputedStyle(checkbox);
       if (Number.parseFloat(checkboxStyle.width) < 20 || Number.parseFloat(checkboxStyle.height) < 20) throw new Error('settings checkbox is too small');
@@ -314,11 +472,11 @@ const SHOTS = [
   },
   {
     name: 'settings-agent-integrations',
-    description: 'Settings, Agent Integrations tab: detected agent workspaces',
-    width: 1280,
-    height: 820,
+    description: 'Settings, Agent Integrations tab: detected agent workspaces beside the manual MCP configuration',
+    width: 1157,
+    height: 770,
     snapshot: 'idle',
-    js: `await setMode('settings'); setSettingsPane('agents');`,
+    js: `await setMode('settings'); setSettingsPane('agents'); await new Promise(r => setTimeout(r, 150)); document.querySelector('.settings-scroll').scrollTop = 1e6;`,
   },
 ];
 

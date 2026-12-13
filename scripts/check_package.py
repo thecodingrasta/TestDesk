@@ -166,6 +166,9 @@ def main():
                 # beside it, so the pairing check runs from the extracted package itself.
                 subprocess.run([sys.executable, str(pair), str(root)], check=True)
             subprocess.run([sys.executable, str(Path(__file__).with_name('desktop_smoke.py')), str(executable)], check=True)
+            # Several agents on several projects at once, against the same packaged desktop.
+            subprocess.run([sys.executable, str(Path(__file__).with_name('desktop_stability.py')), str(executable),
+                            '--projects', '4', '--agents', '4', '--rounds', '2'], check=True)
         print(f'Extracted package and standalone download checks passed: {archive.name}')
 
 

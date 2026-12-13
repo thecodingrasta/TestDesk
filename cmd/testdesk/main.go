@@ -22,7 +22,7 @@ import (
 	"github.com/thecodingrasta/testdesk/internal/mcpbridge"
 )
 
-const version = "1.46.0"
+const version = "1.50.0"
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -345,6 +345,10 @@ func mcpTargetsCmd(args []string) error {
 			state = "installed"
 		} else if !workspace.Detected {
 			state = "not detected"
+		}
+		if workspace.Health != "" {
+			fmt.Printf("%s\t%s\t%s\t%s\n", workspace.ID, state, workspace.ConfigPath, workspace.Health)
+			continue
 		}
 		fmt.Printf("%s\t%s\t%s\n", workspace.ID, state, workspace.ConfigPath)
 	}

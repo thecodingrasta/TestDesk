@@ -114,9 +114,10 @@ func TestResetWidgetPositionClearsPersistedCoordinates(t *testing.T) {
 	if err := app.ResetWidgetPosition(); err != nil {
 		t.Fatal(err)
 	}
-	updated := mgr.Config()
-	if updated.UI.CompactPositionSet || updated.UI.CompactX != 0 || updated.UI.CompactY != 0 {
-		t.Fatalf("compact position was not reset: %+v", updated.UI)
+	// The compact position is a user preference, never written into testdesk.json.
+	updated := app.withWindowState(mgr.Config().UI)
+	if updated.CompactPositionSet || updated.CompactX != 0 || updated.CompactY != 0 {
+		t.Fatalf("compact position was not reset: %+v", updated)
 	}
 	if app.compactPositioned {
 		t.Fatal("reset must allow the next compact open to apply the bottom-left default")

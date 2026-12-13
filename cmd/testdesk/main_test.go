@@ -187,6 +187,9 @@ func TestTheCommandLineDrivesAProjectFromInitToDiagnostics(t *testing.T) {
 	if out, err := command(t, "mcp-install", "--project", project, "--target", "cursor"); err != nil || !strings.Contains(out, "installed") {
 		t.Fatalf("mcp-install: %q %v", out, err)
 	}
+	if out, err := command(t, "mcp-targets", "--project", project); err != nil || !strings.Contains(out, "cursor-gemini\tinstalled\t") || !strings.Contains(out, "\tactive") {
+		t.Fatalf("an installed agent is listed with its health: %q %v", out, err)
+	}
 	if _, err := command(t, "mcp-install", "--project", project, "--target", "no-such-agent"); err == nil {
 		t.Fatal("an unknown agent target must be refused")
 	}

@@ -13,7 +13,7 @@ import (
 	"github.com/thecodingrasta/testdesk/internal/mcpbridge"
 )
 
-const desktopVersion = "1.46.0"
+const desktopVersion = "1.50.0"
 
 func main() {
 	if len(os.Args) > 1 {
@@ -86,6 +86,10 @@ func printMCPTargets(args []string) error {
 			state = "installed"
 		} else if !workspace.Detected {
 			state = "not detected"
+		}
+		if workspace.Health != "" {
+			fmt.Printf("%s\t%s\t%s\t%s\n", workspace.ID, state, workspace.ConfigPath, workspace.Health)
+			continue
 		}
 		fmt.Printf("%s\t%s\t%s\n", workspace.ID, state, workspace.ConfigPath)
 	}

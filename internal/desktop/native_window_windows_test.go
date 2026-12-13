@@ -53,3 +53,26 @@ func TestNativeCompactPosition(t *testing.T) {
 		t.Fatalf("expected compact widget margin x >= 12, got x=%d", x)
 	}
 }
+
+// The startup card is see-through only where Windows supports it, and the choice
+// follows the real build number.
+func TestStartupCardStyleFollowsTheWindowsBuild(t *testing.T) {
+	build := windowsBuild()
+	if build == 0 {
+		t.Fatal("the Windows build number could not be read")
+	}
+	want := splashPlain
+	if build >= transparentWindowBuild {
+		want = splashFloating
+	}
+	if got := nativeSplashStyle(); got != want {
+		t.Fatalf("build %d: card style %q, want %q", build, got, want)
+	}
+}
+
+// With no TestDesk window of this process there is nothing to restyle, and it must say nothing.
+func TestSplashFrameChangeWithoutAWindowIsHarmless(t *testing.T) {
+	nativeSetSplashFrame(nil, true)
+	nativeSetSplashFrame(nil, false)
+	wailsWindow{}.SetSplashFrame(false, 800, 600)
+}

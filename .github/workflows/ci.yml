@@ -58,26 +58,34 @@ jobs:
       - name: Validate source, documentation and agent assets
         shell: bash
         run: bash scripts/validate.sh
-      # The race detector needs cgo and a C compiler. Linux and macOS runners provide both; the
-      # Windows runner's compiler is not verified here, so Windows race coverage stays a documented gap.
-      - name: Race detector (macOS and Linux)
-        if: runner.os != 'Windows'
+      # The race detector needs cgo and a C compiler. Every runner image ships one; the check
+      # below makes a missing compiler a clear failure rather than a silent skip.
+      - name: Race detector
+        shell: bash
         env:
           CGO_ENABLED: '1'
           TESTDESK_CONFIG_HOME: ${{ runner.temp }}/testdesk-race-config
-        run: go test -race ./... -count=1 -timeout=10m
+        run: |
+          gcc --version || cc --version
+          go test -race ./... -count=1 -timeout=15m
       - name: Build the native desktop package
         run: python scripts/package.py
       - name: Ensure Windows WebView2 runtime
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./scripts/windows/Ensure-WebView2.ps1
+      # Every platform starts the packaged desktop and drives it over MCP. A Linux runner has no
+      # screen, so the desktop gets a virtual display and a session bus for its tray.
+      - name: Install Linux display dependencies
+        if: runner.os == 'Linux'
+        timeout-minutes: 10
+        run: bash scripts/install_linux_deps.sh --display
       - name: Exercise the extracted desktop package
         if: runner.os != 'Linux'
         run: python scripts/check_package.py --desktop-smoke
-      - name: Verify the extracted Linux package
+      - name: Exercise the extracted Linux desktop package
         if: runner.os == 'Linux'
-        run: python scripts/check_package.py
+        run: xvfb-run -a dbus-run-session -- python scripts/check_package.py --desktop-smoke
       - name: Upload temporary candidate download
         if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -119,14 +127,6 @@ jobs:
           dotnet-version: |
             8.0.x
             10.0.x
-      - name: Configure Windows Rust linker environment
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
-          $installation = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-          if (!$installation) { throw 'Visual C++ desktop build tools are required for Cargo integration tests' }
-          Import-Module (Join-Path $installation 'Common7/Tools/Microsoft.VisualStudio.DevShell.dll')
       # The Maven and Gradle corpus projects use JUnit 6, which needs Java 17.
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
@@ -138,6 +138,14 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends xvfb libgtk-3-0t64 libgbm1 libnotify4 libnss3 libxss1 libasound2t64 libxtst6 xauth
+      - name: Configure Windows Rust linker environment
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $installation = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$installation) { throw 'Visual C++ desktop build tools are required for Cargo integration tests' }
+          Import-Module (Join-Path $installation 'Common7/Tools/Microsoft.VisualStudio.DevShell.dll')
           Enter-VsDevShell -VsInstallPath $installation -SkipAutomaticLocation -DevCmdArguments '-arch=amd64 -host_arch=amd64'
           foreach ($name in @('PATH', 'LIB', 'LIBPATH', 'INCLUDE')) {
             "$name=$([Environment]::GetEnvironmentVariable($name))" >> $env:GITHUB_ENV
@@ -149,6 +157,9 @@ jobs:
           rustc --version
           cargo --version
           dotnet --list-runtimes
+          java -version
+          mvn --version
+          gradle --version
           npm install --global npm@11.6.2 --ignore-scripts --no-fund
           python scripts/prepare_provider_tests.py --root "$RUNNER_TEMP/testdesk-providers"
           echo "$RUNNER_TEMP/testdesk-providers/node/node_modules/.bin" >> "$GITHUB_PATH"
@@ -157,18 +168,7 @@ jobs:
         run: |
           export TESTDESK_JEST_INSTALL="$RUNNER_TEMP/testdesk-providers/node"
           export TESTDESK_VITEST_FIXTURE="$RUNNER_TEMP/testdesk-providers/node"
-          java -version
-          mvn --version
-          gradle --version
           go test ./internal/manager -count=1 -timeout=25m
-
-  vulnerabilities:
-    name: Vulnerabilities (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
       # Each corpus project has test counts that its own framework tooling established.
       # TestDesk must list exactly that many and account for every one after a full run.
       # A missing toolchain fails here; it is never skipped silently.
@@ -177,6 +177,39 @@ jobs:
         env:
           TESTDESK_REAL_CORPUS: '1'
         run: go test ./internal/manager -run 'TestCorpus' -count=1 -timeout=50m -v
+
+  interface:
+    name: Interface layout (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+      # Loads the real UI with fixture data, resizes it through every window size a person can
+      # reach and fails on clipped, overlapping or unreadable content (docs/DESIGN.md).
+      - name: Audit layout and accessibility at every window size
+        run: node scripts/ui-audit/audit.cjs
+      - name: Check that every documentation screenshot still renders
+        run: node scripts/screenshots/capture.cjs --check
+      # The controller and the manager's status handling run in the browsers installed on the runner:
+      # Firefox first, then a Chromium-family browser.
+      - name: Run the widget journey in Firefox and Chromium
+        run: node internal/desktop/testdata/widget_browser_journey.cjs
+  vulnerabilities:
+    name: Vulnerabilities (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
         os: [ubuntu-24.04, windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

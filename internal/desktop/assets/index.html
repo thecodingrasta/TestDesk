@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="boot">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -9,6 +9,18 @@
   <link rel="stylesheet" href="./style.css" />
 </head>
 <body>
+  <svg class="sprite" width="0" height="0" aria-hidden="true" focusable="false">
+    <defs>
+      <symbol id="i-notrun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.4" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="3.2 3.4" stroke-linecap="round"/></symbol>
+      <symbol id="i-pass" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5" fill="currentColor"/><path d="M7.4 12.5l3.1 3.1 6.1-6.7" fill="none" style="stroke:var(--glyph-ink,#0b1322)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+      <symbol id="i-fail" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5" fill="currentColor"/><path d="M8.6 8.6l6.8 6.8M15.4 8.6l-6.8 6.8" fill="none" style="stroke:var(--glyph-ink,#0b1322)" stroke-width="2.4" stroke-linecap="round"/></symbol>
+      <symbol id="i-timeout" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5" fill="currentColor"/><path d="M12 7v5.2l3.2 2" fill="none" style="stroke:var(--glyph-ink,#0b1322)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+      <symbol id="i-skip" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5" fill="currentColor"/><path d="M8.6 8.2l5 3.8-5 3.8z" style="fill:var(--glyph-ink,#0b1322)"/><path d="M16 8v8" fill="none" style="stroke:var(--glyph-ink,#0b1322)" stroke-width="2.2" stroke-linecap="round"/></symbol>
+      <symbol id="i-warn" viewBox="0 0 24 24"><path d="M12 2.6c.5 0 1 .27 1.28.74l8.2 14.2c.55.96-.14 2.16-1.28 2.16H3.8c-1.14 0-1.83-1.2-1.28-2.16l8.2-14.2c.28-.47.78-.74 1.28-.74z" fill="currentColor"/><path d="M12 9v4.6" fill="none" style="stroke:var(--glyph-ink,#0b1322)" stroke-width="2.4" stroke-linecap="round"/><circle cx="12" cy="16.6" r="1.4" style="fill:var(--glyph-ink,#0b1322)"/></symbol><symbol id="i-stop" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5" fill="currentColor"/><rect x="8.4" y="8.4" width="7.2" height="7.2" rx="1.4" style="fill:var(--glyph-ink,#0b1322)"/></symbol>
+      <symbol id="i-running" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.6" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="26 30" opacity=".95"/></symbol>
+      <symbol id="i-queued" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="8" cy="12" r="1.5" fill="currentColor"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/><circle cx="16" cy="12" r="1.5" fill="currentColor"/></symbol>
+    </defs>
+  </svg>
   <main id="app" class="loading" aria-busy="true">
     <section id="splash" class="splash" role="status" aria-live="polite" aria-atomic="true">
       <div class="splash-card panel">
@@ -76,8 +88,8 @@
           <div class="section-head"><div><h2>Known projects</h2><span class="subtle">Your detected test workspaces</span></div><button id="refreshProjectsBtn" class="button ghost">Refresh List</button></div>
           <div id="projectList" class="project-list"></div>
         </section>
-        <footer>Made with ♥ by <a href="https://utilovate.com" target="_blank" rel="noopener noreferrer">Utilovate</a></footer>
       </div>
+      <footer class="app-footer">Made with ♥ by <a href="https://utilovate.com" target="_blank" rel="noopener noreferrer">Utilovate</a></footer>
       <div id="addProjectBackdrop" class="sheet-backdrop hidden"></div>
       <section id="addProjectSheet" class="add-project-sheet panel hidden" role="dialog" aria-modal="true" aria-labelledby="addProjectTitle">
         <div class="sheet-handle" aria-hidden="true"></div>
@@ -98,7 +110,7 @@
 
     <section id="manager" class="workspace hidden">
       <header class="app-header">
-        <div class="brand-lockup"><img src="./testdesk-brand-icon.png" alt="" /><div><strong id="managerTitle">TestDesk <em>v1</em></strong><span id="managerSubtitle">Native test lifecycle manager</span></div></div>
+        <div class="brand-lockup"><img src="./testdesk-brand-icon.png" alt="" /><div><strong id="managerTitle">TestDesk <em>v1</em></strong><span class="path-line"><span id="managerSubtitle">Native test lifecycle manager</span><button id="managerPathToggle" class="path-toggle hidden" type="button" aria-pressed="false" aria-label="Show project path" title="Show project path"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M2.5 12s3.5-6.5 9.5-6.5S21.5 12 21.5 12s-3.5 6.5-9.5 6.5S2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/><path class="eye-slash" d="M4 4l16 16"/></svg></button></span></div></div>
         <div class="top-actions"><label class="sr-only" for="projectSelect">Active project</label><select id="projectSelect"></select><button id="projectsBtn" class="button ghost">Projects</button><button id="settingsBtn" class="button ghost">Settings</button><button id="discoverBtn" class="button">Refresh Discovery</button><button id="collapseBtn" class="button icon-only" aria-label="Open Compact Widget" title="Open Compact Widget">↙</button></div>
       </header>
       <div id="managerStatusUnavailable" class="hint hidden" role="status">Status unavailable. Displayed project and test information may be out of date.</div>
@@ -112,11 +124,8 @@
             <button id="recentRunsTabBtn" class="pane-tab" role="tab" aria-selected="false" aria-controls="recentRunsPane">Recent Runs</button>
           </div>
           <div id="activeRunPane" class="run-tab-pane active" role="tabpanel" aria-labelledby="activeRunTabBtn">
-            <div class="section-head"><h2>Active run</h2></div>
             <div id="runPanel" class="run-panel empty">No active run.</div>
-            <div class="section-head run-details-heading">
-              <div><h2>Run details</h2><span id="runDetailsContext" class="subtle"></span></div>
-            </div>
+            <div class="run-details-heading"><h2>Run details</h2><span id="runDetailsContext" class="subtle"></span></div>
             <div id="runDetailsPanel" class="run-details-panel empty">No run details yet. Start a run to see its execution plan.</div>
           </div>
           <div id="recentRunsPane" class="run-tab-pane hidden" role="tabpanel" aria-labelledby="recentRunsTabBtn">
@@ -124,9 +133,18 @@
             <div id="recentRuns" class="recent"></div>
           </div>
         </aside>
-        <div id="inspectorResizer" class="resizer-horizontal" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize inspector panel" aria-valuemin="320" aria-valuemax="700" aria-valuenow="360"></div>
+        <div id="inspectorResizer" class="resizer-horizontal" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize inspector panel" aria-valuemin="240" aria-valuemax="700" aria-valuenow="300"></div>
         <section class="tests panel">
           <div class="tests-head"><div><h2>Tests by provider</h2><span id="listHint" class="subtle">Select a test or expand details</span></div><div><button id="toggleAllProvidersBtn" class="button ghost">Collapse All</button></div></div>
+          <div id="discoveryBanner" class="discovery-banner hidden" role="status" aria-live="polite">
+            <span class="discovery-banner-icon" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><path d="M12 3.5 2.8 19.5h18.4L12 3.5Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M12 10v4.5M12 17.4v.1" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg></span>
+            <div class="discovery-banner-text"><strong id="discoveryBannerTitle">Discovery incomplete</strong><span id="discoveryBannerSummary"></span></div>
+            <div class="discovery-banner-actions">
+              <button id="discoveryDetailsBtn" class="button ghost" type="button">Details</button>
+              <button id="discoveryRetryBtn" class="button ghost" type="button">Retry</button>
+              <button id="discoveryDismissBtn" class="banner-dismiss" type="button" aria-label="Dismiss this notice" title="Dismiss"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg></button>
+            </div>
+          </div>
           <div id="catalogLoader" class="catalog-loader hidden" role="status" aria-live="polite"><span class="spinner" aria-hidden="true"></span><strong id="catalogLoaderLabel">Loading tests…</strong></div>
           <div id="testGroups" class="test-groups"></div>
           <section id="liveOutputPanel" class="live-output-panel hidden" aria-label="Live test output">
@@ -150,32 +168,33 @@
           </section>
         </section>
       </section>
-      <footer>Made with ♥ by <a href="https://utilovate.com" target="_blank" rel="noopener noreferrer">Utilovate</a></footer>
+      <footer class="app-footer">Made with ♥ by <a href="https://utilovate.com" target="_blank" rel="noopener noreferrer">Utilovate</a></footer>
     </section>
 
     <section id="settings" class="workspace page-workspace hidden">
       <header class="app-header"><div class="brand-lockup"><img src="./testdesk-brand-icon.png" alt="" /><div><strong>TestDesk <em>v1</em></strong><span>Settings</span></div></div><button id="settingsBackBtn" class="button ghost">Back to Manager</button></header>
-      <div class="settings-content">
+      <div class="page-scroll settings-scroll">
         <div class="page-heading"><div><div class="eyebrow">Application preferences</div><h1>Settings</h1><p>Configure TestDesk’s window, compact controller, current workspace and agent integrations.</p></div></div>
         <div class="settings-tabs" role="tablist" aria-label="Settings sections">
           <button id="generalSettingsTabBtn" class="pane-tab active" type="button" role="tab" aria-selected="true" aria-controls="generalSettingsPane">General</button>
           <button id="agentSettingsTabBtn" class="pane-tab" type="button" role="tab" aria-selected="false" aria-controls="agentSettingsPane">Agent Integrations</button>
         </div>
-        <section id="generalSettingsPane" class="settings-section settings-pane active" role="tabpanel" aria-labelledby="generalSettingsTabBtn">
+        <section id="generalSettingsPane" class="settings-pane active" role="tabpanel" aria-labelledby="generalSettingsTabBtn">
           <div class="settings-grid general-settings-grid">
             <div class="panel settings-card">
-              <div class="section-head"><div><h3>Compact controller</h3><span class="subtle">Choose size, when it appears and how it stacks.</span></div></div>
+              <div class="section-head"><div><h3>Compact controller</h3><span class="subtle">Choose its size, when it appears and how it stacks.</span></div></div>
               <div class="preference-grid">
                 <label>Widget size<select id="widgetSizeSelect"><option value="small">Small (380px HUD)</option><option value="medium">Medium (480px balanced)</option><option value="large">Large (580px spacious)</option></select></label>
-                <label>Compact mode<select id="widgetModeSelect"><option value="when_active">Auto (show on run / minimise)</option><option value="always">Always visible</option><option value="off">Off / manual only (tray only)</option></select></label>
+                <label>Compact mode<select id="widgetModeSelect"><option value="when_active">Auto (run or minimise)</option><option value="always">Always visible</option><option value="off">Off (tray only)</option></select></label>
                 <div class="preference-field pin-preference">
-                  <label for="topmostModeSelect">Pin to top</label>
+                  <label for="topmostModeSelect">Keep controller on top</label>
                   <div class="pin-control-row">
-                    <select id="topmostModeSelect"><option value="always">Always on top</option><option value="when_active">While running tests only</option><option value="off">Off (normal window)</option></select>
+                    <select id="topmostModeSelect" aria-describedby="topmostHint"><option value="always">Always on top</option><option value="when_active">While running tests only</option><option value="off">Off (normal window)</option></select>
                     <button id="resetWidgetBtn" class="button ghost" type="button">Reset Position</button>
                   </div>
+                  <span id="topmostHint" class="field-hint">Applies to the compact controller only. The main window never stays on top.</span>
                 </div>
-                <label>Log & output retention<select id="logRetentionSelect"><option value="1">1 day</option><option value="3">3 days</option><option value="7">7 days (default)</option><option value="14">14 days</option><option value="30">30 days</option><option value="0">Keep indefinitely</option></select></label>
+                <label class="retention-preference">Log &amp; output retention<select id="logRetentionSelect"><option value="1">1 day</option><option value="3">3 days</option><option value="7">7 days (default)</option><option value="14">14 days</option><option value="30">30 days</option><option value="0">Keep indefinitely</option></select></label>
                 <label class="checkbox-line preference-toggle"><input id="minimiseToTrayToggle" type="checkbox" /><span>Minimise to system tray</span></label>
                 <label class="checkbox-line preference-toggle"><input id="colourOutputToggle" type="checkbox" /><span>Colour-formatted test output</span></label>
               </div>
@@ -183,27 +202,34 @@
             </div>
             <div class="panel settings-card">
               <div class="section-head"><div><h3>Current workspace</h3><span class="subtle">Project-scoped settings and local data.</span></div></div>
-              <dl class="settings-facts"><div><dt>Project</dt><dd id="settingsProjectName">—</dd></div><div><dt>Root</dt><dd><code id="settingsProjectPath">—</code></dd></div><div><dt>Configuration</dt><dd><code id="settingsConfigPath">—</code></dd></div></dl>
+              <dl class="settings-facts"><div><dt>Project</dt><dd id="settingsProjectName">—</dd></div><div><dt>Root</dt><dd><span class="path-line"><code id="settingsProjectPath">—</code><button id="settingsPathToggle" class="path-toggle" type="button" aria-pressed="false" aria-label="Show project path" title="Show project path"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M2.5 12s3.5-6.5 9.5-6.5S21.5 12 21.5 12s-3.5 6.5-9.5 6.5S2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/><path class="eye-slash" d="M4 4l16 16"/></svg></button></span></dd></div><div><dt>Configuration</dt><dd><code id="settingsConfigPath">—</code></dd></div></dl>
               <div class="detail-actions"><button id="openProjectsFromSettingsBtn" class="button">Manage Projects</button></div>
             </div>
           </div>
         </section>
-        <section id="agentSettingsPane" class="settings-section settings-pane" role="tabpanel" aria-labelledby="agentSettingsTabBtn">
-          <div class="agent-settings-grid">
+        <section id="agentSettingsPane" class="settings-pane" role="tabpanel" aria-labelledby="agentSettingsTabBtn">
+          <div class="settings-section-head"><div><div class="eyebrow">MCP / agentic AI</div><h2 id="agentSettingsTitle">Agent integrations</h2></div></div>
+          <div class="settings-grid agent-settings-grid">
             <div class="agent-left-col">
-              <div class="settings-section-head"><div><div class="eyebrow">MCP / agentic AI</div><h2 id="agentSettingsTitle">Agent integrations</h2><div id="mcpSummary" class="mcp-summary-wrap"><p id="mcpCounts" class="mcp-counts">Detecting installed and available CLI workspaces…</p><p id="mcpActiveProject" class="mcp-active-project subtle"></p></div></div></div>
-              <div class="panel settings-card skills-card"><div class="section-head"><div><h3>Agent Skills & Prompt Rules</h3><span class="subtle">Install lean TestDesk skills & instructions for Claude, Antigravity, Cursor and custom agents.</span></div><button id="installSkillsBtn" class="button primary">Install Agent Skills</button></div><div id="skillsInstallStatus" class="hint" role="status">Provisions AGENTS.md, CLAUDE.md, .claude/skills, .cursor/rules and .gemini/skills for the active repository.</div></div>
-              <div class="panel settings-card integrations-card"><div class="section-head"><div><h3>Detected workspaces</h3><span id="mcpInstallStatus" class="hint" role="status"></span></div><button id="mcpRefreshBtn" class="button ghost">Refresh</button></div><div id="mcpTargets" class="mcp-targets"></div></div>
+              <div class="panel settings-card skills-card"><div class="section-head"><div><h3>Agent Skills &amp; Prompt Rules</h3><span class="subtle">Install lean TestDesk skills and instructions for Claude, Antigravity, Cursor and custom agents.</span></div><button id="installSkillsBtn" class="button primary">Install Agent Skills</button></div><div id="skillsInstallStatus" class="hint" role="status">Provisions AGENTS.md, CLAUDE.md, .claude/skills, .cursor/rules and .gemini/skills for the active repository.</div></div>
+              <div class="panel settings-card integrations-card"><div class="section-head"><div><h3>Workspace Installs</h3><p id="mcpCounts" class="mcp-counts" role="status">Detecting installed and available CLI workspaces…</p></div><button id="mcpRefreshBtn" class="button ghost">Refresh</button></div><p id="mcpActiveProject" class="mcp-active-project subtle"></p><p id="mcpInstallStatus" class="hint mcp-install-status" role="status"></p><div id="mcpTargets" class="mcp-targets" role="list" aria-label="Workspace installs"></div></div>
             </div>
-            <div class="panel settings-card manual-card"><h3>Manual MCP setup</h3><p class="hint">Choose a target to copy the exact local configuration. Restart the agent after installing.</p><label for="manualTargetSelect">Target</label><select id="manualTargetSelect"></select><pre id="mcpManualConfig" class="manual-config">No MCP target selected.</pre><div class="detail-actions"><button id="copyMcpManualBtn" class="button primary">Copy Configuration</button><button id="copyMcpCommandBtn" class="button">Copy Server Command</button></div></div>
+            <div class="panel settings-card manual-card"><h3>Manual MCP setup</h3><p class="hint">Choose a target to copy the exact local configuration. Restart the agent after installing.</p><label for="manualTargetSelect">Target</label><select id="manualTargetSelect"></select><pre id="mcpManualConfig" class="manual-config" tabindex="0" aria-label="MCP configuration">No MCP target selected.</pre><div class="detail-actions"><button id="copyMcpManualBtn" class="button primary">Copy Configuration</button><button id="copyMcpCommandBtn" class="button">Copy Server Command</button></div></div>
           </div>
         </section>
-        <footer>Made with ♥ by <a href="https://utilovate.com" target="_blank" rel="noopener noreferrer">Utilovate</a></footer>
       </div>
-    </section>
-  </main>
+      <footer class="app-footer">Made with ♥ by <a href="https://utilovate.com" target="_blank" rel="noopener noreferrer">Utilovate</a></footer>
+    </section>  </main>
+  <div id="tip" class="tip" role="tooltip" hidden></div>
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
   <dialog id="confirmDialog" class="confirm-dialog" aria-labelledby="confirmTitle"><form method="dialog"><h2 id="confirmTitle">Confirm action</h2><p id="confirmMessage"></p><div class="dialog-actions"><button id="confirmCancelBtn" value="cancel" class="button ghost">Cancel</button><button id="confirmAcceptBtn" value="accept" class="button danger">Continue</button></div></form></dialog>
+  <dialog id="discoveryDialog" class="confirm-dialog discovery-dialog" aria-labelledby="discoveryDialogTitle">
+    <form method="dialog" class="discovery-dialog-body">
+      <header class="discovery-dialog-head"><h2 id="discoveryDialogTitle">Discovery details</h2><p id="discoveryDialogLead"></p></header>
+      <div id="discoveryDialogList" class="discovery-groups"></div>
+      <div class="dialog-actions"><button id="discoveryCopyBtn" type="button" class="button ghost">Copy details</button><button value="close" class="button primary" autofocus>Close</button></div>
+    </form>
+  </dialog>
   <dialog id="renameDialog" class="confirm-dialog" aria-labelledby="renameTitle"><form method="dialog" class="dialog-form"><h2 id="renameTitle">Rename Project Name</h2><div class="dialog-field"><label for="renameProjectInput">Project display name</label><input id="renameProjectInput" class="dialog-input" maxlength="120" required /></div><div class="dialog-actions"><button value="cancel" formnovalidate class="button ghost">Cancel</button><button value="accept" class="button primary">Save Name</button></div></form></dialog>
   <script src="./app.js"></script>
 </body>

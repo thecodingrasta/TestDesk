@@ -30,11 +30,17 @@ func TestReleaseUIAssetsPreserveRequiredV1Flows(t *testing.T) {
 		`id="topmostModeSelect"`,
 		`id="logRetentionSelect"`,
 		`id="resetWidgetBtn"`,
-		`id="mcpSummary"`,
+		`<h3>Workspace Installs</h3>`,
+		`id="mcpCounts"`,
+		`id="i-warn"`,
 		`id="generalSettingsTabBtn"`,
 		`id="agentSettingsTabBtn"`,
 		`id="widgetStateLabel"`,
 		`id="widgetActionBtn"`,
+		`id="tip"`,
+		`class="app-footer"`,
+		`id="i-pass"`,
+		`id="i-notrun"`,
 		`pause-glyph`,
 		`data-tooltip="Open Manager"`,
 	}
@@ -43,7 +49,7 @@ func TestReleaseUIAssetsPreserveRequiredV1Flows(t *testing.T) {
 			t.Errorf("index.html is missing required release UI fragment %q", fragment)
 		}
 	}
-	for _, removed := range []string{`class="project-context"`, `id="activeProjectPath"`, `testdesk-icon.svg`} {
+	for _, removed := range []string{`class="project-context"`, `id="activeProjectPath"`, `testdesk-icon.svg`, `Detected workspaces`, `id="mcpSummary"`} {
 		if strings.Contains(html, removed) {
 			t.Errorf("index.html still contains removed temporary UI fragment %q", removed)
 		}
@@ -66,6 +72,9 @@ func TestReleaseUIAssetsPreserveRequiredV1Flows(t *testing.T) {
 		"mode === 'manager' && includeTests",
 		"setInterval(() => refresh(false), 1200)",
 		"ensureManagerBounds",
+		"tipFor(",
+		"SplashStyle",
+		"syncCatalogue(",
 	}
 	for _, fragment := range requiredJavaScript {
 		if !strings.Contains(javascript, fragment) {
@@ -78,8 +87,11 @@ func TestReleaseUIAssetsPreserveRequiredV1Flows(t *testing.T) {
 
 	requiredCSS := []string{
 		".page-scroll",
-		".settings-content",
 		".settings-pane",
+		".app-footer",
+		".status-icon",
+		"*::-webkit-scrollbar-thumb",
+		"@container tests",
 		".splash-wordmark",
 		".add-project-sheet",
 		".run-tab-pane .log-output",

@@ -39,6 +39,8 @@ export function PreviewProject(arg1:string):Promise<domain.ProjectConfig>;
 
 export function Quit():Promise<void>;
 
+export function Overview():Promise<domain.Snapshot>;
+
 export function RefreshProject(arg1:string,arg2:boolean):Promise<desktop.WorkspaceResponse>;
 
 export function RegenerateProjectConfig(arg1:string,arg2:boolean):Promise<desktop.RegenerateConfigResponse>;
@@ -67,9 +69,13 @@ export function SetupProject(arg1:desktop.SetupRequest):Promise<desktop.SetupRes
 
 export function Snapshot(arg1:domain.Filter):Promise<domain.Snapshot>;
 
+export function SplashStyle():Promise<string>;
+
 export function Startup():Promise<desktop.StartupState>;
 
 export function SwitchProject(arg1:string,arg2:boolean):Promise<desktop.WorkspaceResponse>;
+
+export function TestStatuses():Promise<desktop.TestStatusResponse>;
 
 export function WindowClose():Promise<void>;
 

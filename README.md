@@ -37,7 +37,8 @@ TestDesk is built to show what your test tools report and nothing else. A count 
   - **Go** keeps the tests of a package whose `TestMain` exits non-zero, and shows the package as a warning rather than dropping it.
 - **Exact selection, with proof it ran.** One test, one file, one provider or everything. A command that exits 0 does not count as a pass. A selected run needs result evidence for that test.
 - **Any other tool.** A provider in `testdesk.json` is a discovery command, a parser, a run command and a result format. Anything that can print test names and report results can be added without changing TestDesk. See [custom providers](docs/PROVIDERS.md#provider-configuration-schema).
-- **Built for agents.** A local MCP server with 24 tools (no network listener), bounded diagnostics (32 KiB by default, 4 KiB on request), lean skills that load on demand, and one-click setup for Claude, Codex, Antigravity and Cursor, VS Code, OpenCode and Windsurf.
+- **Built for agents.** A local MCP server with 24 tools (no network listener), bounded diagnostics (32 KiB by default, 4 KiB on request), lean skills that load on demand, and one-click setup for Claude, Codex, Antigravity and Cursor, VS Code, OpenCode and Windsurf. Many agents can work on many projects at once through one desktop: [measured results are here](docs/MULTI_PROJECT.md#many-agents-one-desktop).
+- **Quick and quiet.** Detection skips build output and dependency folders, so a workspace with tens of thousands of folders opens in seconds. The window polls for changed results, not the whole test list. TestDesk never raises itself over the window you are working in, and when it moves to the tray it tells you.
 
 Each claim above names a test or a document that checks it. Where something is not verified, such as a framework version or an operating system, the [provider reference](docs/PROVIDERS.md) and [release checks](docs/RELEASING.md) say so.
 
@@ -138,11 +139,14 @@ shasum -a 256 -c SHA256SUMS --ignore-missing
 2. Click **Preview Detection** to confirm the detected test providers, keep **Discover tests immediately** checked, and click **Add Project**.
 3. Filter tests in the manager by search query, provider, layer, module, status, or tags. Check individual tests or click **Run Provider** / **Run Selected**.
 4. Watch live progress and captured stdout/stderr. The **Active Run** panel now shows run timing, the current command and upcoming tests, while the **Live output** panel stays below the test list: collapse it when you need the list back, drag its top edge to resize, and keep reading earlier output without being pulled to the bottom. Selecting a run in **Recent Runs** shows its saved output in the same panel with clear **Live**, **Latest**, or **Saved** attribution. Use **Rerun Failed** to re-test only failures, or **Copy Diagnostics** for a bounded report.
+   If a provider cannot list some or all of its tests, a one-line banner appears above the list with **Details**, **Retry** and **Dismiss**. Tests that were listed are still shown. What each provider can and cannot list is in the [provider reference](docs/PROVIDERS.md).
+   Each test shows its last result as an icon. A dashed circle means it has not run, a green tick means passed, a red cross means failed, and other shapes mean skipped, stopped, timed out, queued or running. Hover an icon for the words, and hover any text that ends in an ellipsis to read all of it. A test that the active run has queued or started shows as queued or running before its result is recorded.
+   TestDesk opens as a small floating card, then the manager at 940 × 620. The manager remembers its size, position and maximised state, including after you minimise it. Projects and Settings open in the same window at the same size and scroll when they do not fit, so opening them never resizes it. TestDesk never raises itself above your other windows. Only the compact controller can stay on top.
 5. Open **Settings**, **General** tab to tune the compact controller:
-   - **Compact mode:** defaults to **Auto (show on run / minimise)** (`when_active`), or choose **Always visible** or **Off / manual only (tray only)**.
+   - **Compact mode:** defaults to **Auto (run or minimise)** (`when_active`), or choose **Always visible** or **Off (tray only)**.
    - **Widget size:** **Small (380px HUD)**, **Medium (480px balanced)** (default), or **Large (580px spacious)**.
-   - **Pin to top:** keep the controller above other windows **Always on top**, **While running tests only**, or **Off**. Use **Reset Position** beside the selector to move the compact controller back to the bottom-left of the current work area.
-   - **Minimise to system tray:** enabled by default. Turn it off to use normal taskbar minimise behaviour.
+   - **Keep controller on top:** keep the compact controller above other windows: **Always on top**, **While running tests only**, or **Off (normal window)**. It applies to the controller only. Use **Reset Position** beside the selector to move the compact controller back to the bottom-left of the current work area.
+   - **Minimise to system tray:** enabled by default. Turn it off to use normal taskbar minimise behaviour. When closing or minimising sends TestDesk to the tray, a system notification says it is still running and where to find its icon to quit (Windows: under the ^ hidden icons).
    - **Colour-formatted test output:** enabled by default. Passed lines are green, failed lines red, and raw output remains available for copying and export.
 
 If a registered project is missing `testdesk.json`, or the file cannot be parsed, the **Projects** screen shows its state and a **Regenerate Configuration** action. Missing files are regenerated from provider detection; corrupt files require explicit confirmation and are preserved as a timestamped backup.
@@ -183,12 +187,32 @@ Select any screenshot to view it at full size. All images are rendered from samp
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <a href="docs/assets/screenshots/settings-general.png"><img src="docs/assets/screenshots/settings-general.png" alt="Settings General tab showing Compact controller preferences, styled checkboxes, log retention, Reset Position beside Pin to top, and Current workspace facts" width="100%"></a>
+      <a href="docs/assets/screenshots/settings-general.png"><img src="docs/assets/screenshots/settings-general.png" alt="Settings General tab showing Compact controller preferences, styled checkboxes, log retention, Reset Position beside Keep controller on top, and Current workspace facts" width="100%"></a>
       <br><sub><strong>General settings.</strong> Choose compact widget size, auto-show behavior, pinning, and log retention, with <strong>Reset Position</strong> beside the pin selector and clearly styled toggles.</sub>
     </td>
     <td width="50%" valign="top">
-      <a href="docs/assets/screenshots/settings-agent-integrations.png"><img src="docs/assets/screenshots/settings-agent-integrations.png" alt="Settings Agent Integrations tab listing Agent Skills installation, detected AI workspaces, and manual Codex TOML MCP snippet" width="100%"></a>
-      <br><sub><strong>Agent Integrations.</strong> Install skills and instructions into your repo, inspect detected MCP workspaces, or copy exact JSON/TOML snippets.</sub>
+      <a href="docs/assets/screenshots/settings-agent-integrations.png"><img src="docs/assets/screenshots/settings-agent-integrations.png" alt="Settings Agent Integrations tab with Agent Skills installation, a scrolling Workspace Installs list showing Active, Misconfigured and Broken states, and the manual MCP configuration beside it" width="100%"></a>
+      <br><sub><strong>Agent Integrations.</strong> Install skills and instructions into your repo, see which agents are active, misconfigured or broken, repair them in one click, or copy exact JSON/TOML snippets.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/assets/screenshots/manager-test-results.png"><img src="docs/assets/screenshots/manager-test-results.png" alt="Test list after a run with a status icon and a colour rail on each row, and a tooltip naming a failed test's result" width="100%"></a>
+      <br><sub><strong>Results at a glance.</strong> An icon and a colour rail per test, a tooltip with the words, and tooltips for any text that is cut off.</sub>
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/assets/screenshots/startup-loading.png"><img src="docs/assets/screenshots/startup-loading.png" alt="The startup card floating over a desktop, with the TestDesk logo, a progress bar and the project being opened" width="100%"></a>
+      <br><sub><strong>Startup card.</strong> A small floating card, not a full window, shown while the project loads. After startup, loading is a small card over the screen you were on.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/assets/screenshots/manager-discovery-problems.png"><img src="docs/assets/screenshots/manager-discovery-problems.png" alt="Manager with a one-line discovery banner above the test list offering Details, Retry and Dismiss, while the discovered tests remain listed" width="100%"></a>
+      <br><sub><strong>Discovery problems.</strong> One line, with the tests that were found still listed. No wall of text.</sub>
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/assets/screenshots/discovery-details.png"><img src="docs/assets/screenshots/discovery-details.png" alt="Discovery details dialog listing grouped problems with provider, hint and the tool's own output" width="100%"></a>
+      <br><sub><strong>Details on demand.</strong> Problems are grouped by cause, each with a hint and the tool's own output.</sub>
     </td>
   </tr>
 </table>
@@ -202,7 +226,7 @@ The TestDesk binary runs a local stdio MCP server (`testdesk mcp`) with no netwo
 ### Easiest setup
 
 1. Open **Settings**, switch to the **Agent Integrations** tab, and click **Install Agent Skills** to write the lean project skills (`SKILL.md` plus on-demand `references/`) and delimited instruction blocks (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.cursor/rules/testdesk.mdc`, `.github/copilot-instructions.md`).
-2. Under **Detected workspaces**, click **Install** beside your host (TestDesk creates a timestamped `.testdesk-backup-*` file before modifying existing configs), or pick a target under **Manual MCP setup** and click **Copy Configuration**.
+2. Under **Workspace Installs**, click **One-Click Install** beside your host (TestDesk creates a timestamped `.testdesk-backup-*` file before modifying existing configs), or pick a target under **Manual MCP setup** and click **Copy Configuration**. Each host shows its state: a green **Active** when its config launches an existing TestDesk, an orange **Misconfigured** when the entry is switched off or lacks the `mcp` argument, a red **Broken** when the program it points at is gone or the file cannot be read, and **Detected** or **Available** when TestDesk is not set up there yet. **Repair** fixes the first three.
 3. Restart your agent host and ask:
 
 > "Use TestDesk MCP to find the tests in this repository, run the ones my change affects, and show bounded diagnostics for any failure."
@@ -275,6 +299,7 @@ Report suspected security issues privately following [SECURITY.md](SECURITY.md).
 | Stdio JSON-RPC tools, limits, concurrency | [MCP reference](docs/MCP.md) |
 | Managing concurrent repositories | [Multi-project operation](docs/MULTI_PROJECT.md) |
 | Common errors and recovery | [Troubleshooting](docs/TROUBLESHOOTING.md), [Support](SUPPORT.md) |
+| Window and layout rules, UI audit | [Interface rules](docs/DESIGN.md) |
 | Design, release checks, CI, screenshots | [Architecture](docs/ARCHITECTURE.md), [Releases](docs/RELEASING.md), [Automation](docs/AUTOMATION.md), [Screenshots](docs/SCREENSHOTS.md) |
 
 ---
@@ -286,6 +311,7 @@ TestDesk is a young project and the most valuable help is the kind that makes it
 - **Teach it a test tool.** Rust, .NET, Java, JavaScript, Python and Go are covered. Ruby (RSpec, Minitest), PHP (PHPUnit, Pest), Kotlin, Swift, Dart, Elixir, C and C++ (CTest, GoogleTest), and TestNG have no built-in support, and a custom provider can already run any of them. [Adding support for a tool](CONTRIBUTING.md#add-support-for-a-test-tool) walks through the discovery, selection and result checks a provider needs.
 - **Try it on a Mac or another Linux desktop.** Nobody on the project owns a Mac. [Compatibility reports](https://github.com/thecodingrasta/TestDesk/issues/new?template=compatibility_report.yml) of what worked are as useful as bug reports.
 - **Bring a project that breaks it.** A repository where the count is wrong, a test cannot be selected, or a result is attributed to the wrong test is the best bug report there is.
+- **Improve the interface.** There are written [interface rules](docs/DESIGN.md) and a script that checks them at every window size.
 
 Bug reports, provider tests, doc fixes and platform reports are all welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) for local validation scripts and guidelines.
 

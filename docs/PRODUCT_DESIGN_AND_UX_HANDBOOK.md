@@ -4,6 +4,8 @@
 > **Intended shared destination:** `Projects/repo-template/docs/product-design-and-ux-handbook.md` (reuse or promote there once workspace governance approves adding a shared design standard alongside `repo-standard.md`).  
 > **Sources verified:** `2026-11-21`.
 
+TestDesk's own window and layout rules, and the script that checks them, are in [interface rules](DESIGN.md).
+
 This handbook defines reusable product design, interaction, UI writing, and accessibility rules for desktop and web-backed applications (including Wails/WebView2 and native shells). Keep product-specific tokens, copy, and architecture out of this document and in each project's implementation handoff.
 
 ---

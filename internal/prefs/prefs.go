@@ -16,10 +16,39 @@ type ProjectRef struct {
 	LastOpenedAt time.Time `json:"lastOpenedAt"`
 }
 
+// WindowGeometry is where a window was last left. It is a property of the user's
+// desktop, not of a project, so it lives here and never in a repository's files.
+type WindowGeometry struct {
+	X      int `json:"x"`
+	Y      int `json:"y"`
+	Width  int `json:"width,omitempty"`
+	Height int `json:"height,omitempty"`
+	// PositionSet is false until the user has placed the window.
+	PositionSet bool `json:"positionSet,omitempty"`
+	// Maximised remembers a maximised window; X/Y/Width/Height keep the normal
+	// size so un-maximising returns to it.
+	Maximised bool `json:"maximised,omitempty"`
+}
+
+// WindowState holds the remembered geometry of each TestDesk window.
+type WindowState struct {
+	Manager *WindowGeometry `json:"manager,omitempty"`
+	Compact *WindowGeometry `json:"compact,omitempty"`
+}
+
 type Preferences struct {
 	LastProjectRoot string       `json:"lastProjectRoot,omitempty"`
 	Projects        []ProjectRef `json:"projects,omitempty"`
+	Window          WindowState  `json:"window,omitempty"`
 	UpdatedAt       time.Time    `json:"updatedAt"`
+}
+
+// UpdateWindow applies a change to the remembered window geometry.
+func UpdateWindow(update func(*WindowState)) (Preferences, error) {
+	return updatePreferences(func(value *Preferences) error {
+		update(&value.Window)
+		return nil
+	})
 }
 
 func Path() (string, error) {

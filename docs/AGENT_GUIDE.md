@@ -10,8 +10,22 @@ TestDesk exposes a local stdio MCP server (`testdesk mcp`), progressive Agent Sk
 
 1. Open **Settings** and switch to **Agent Integrations**.
 2. Under **Agent Skills & Prompt Rules**, click **Install Agent Skills** to write the lean skill files (`SKILL.md` plus on-demand `references/*.md`) and delimited instruction blocks (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.cursor/rules/testdesk.mdc`, `.github/copilot-instructions.md`) into the active repository.
-3. Under **Detected workspaces**, click **Install** beside a target (or use **Manual MCP setup** to copy the exact JSON or TOML snippet). TestDesk saves a timestamped `.testdesk-backup-*` copy before modifying an existing config file.
+3. Under **Workspace Installs**, click **One-Click Install** beside a target (or use **Manual MCP setup** to copy the exact JSON or TOML snippet). TestDesk saves a timestamped `.testdesk-backup-*` copy before modifying an existing config file. The list shows two entries and a quarter and scrolls for the rest; the summary above it counts active, attention-needed and detected hosts.
 4. Restart the host client so it discovers the server and skills.
+
+### What the status of a host means
+
+TestDesk reads each host's config file and checks that the entry would start. It does not start the host or the MCP server to find out.
+
+| Status | Colour | Meaning | What to do |
+| --- | --- | --- | --- |
+| **Active** | green | The config launches an existing TestDesk with the `mcp` argument and is not switched off. The detail names the program when it is a different copy from the one you are running (a CLI install, for example). | Nothing. |
+| **Misconfigured** | orange | The entry exists but would not start the MCP server: it is switched off (`disabled`, `enabled = false`) or its arguments do not end in `mcp`. | **Repair**, or switch it on in the host. |
+| **Broken** | red | The program the entry names does not exist or is not executable, the entry has no command, or the file mentions TestDesk but is not valid JSON. | **Repair**. The unreadable file is backed up first. |
+| **Detected** | blue | The host is on this machine and TestDesk is not set up for it. | **One-Click Install**. |
+| **Available** | grey | The host was not found. | Install it, or use **Manual MCP setup**. |
+
+Each state has its own icon as well as its colour. A host with two config files (Claude Code and Claude Desktop, for example) shows the worst state of the two. `testdesk-cli mcp-targets` prints the same state as a fourth column.
 
 Wait before executing unfamiliar repositories: provider commands execute with your user permissions. Review `testdesk.json` before registering or running tests in an untrusted repository, and redact sensitive values before sharing diagnostics.
 

@@ -26,6 +26,8 @@ export namespace agents {
 	    configPath: string;
 	    detected: boolean;
 	    installed: boolean;
+	    health?: string;
+	    healthDetail?: string;
 	    canInstall: boolean;
 	    manualOnly?: boolean;
 	    backupPath?: string;
@@ -46,6 +48,8 @@ export namespace agents {
 	        this.configPath = source["configPath"];
 	        this.detected = source["detected"];
 	        this.installed = source["installed"];
+	        this.health = source["health"];
+	        this.healthDetail = source["healthDetail"];
 	        this.canInstall = source["canInstall"];
 	        this.manualOnly = source["manualOnly"];
 	        this.backupPath = source["backupPath"];
@@ -92,6 +96,38 @@ export namespace desktop {
 	        this.latestTest = source["latestTest"];
 	        this.startedAt = source["startedAt"];
 	    }
+	}
+	export class TestStatusResponse {
+	    revision: number;
+	    statuses: domain.TestStatus[];
+	
+	    static createFrom(source: any = {}) {
+	        return new TestStatusResponse(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.revision = source["revision"];
+	        this.statuses = this.convertValues(source["statuses"], domain.TestStatus);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 	export class ProjectActivity {
 	    root: string;
@@ -379,6 +415,34 @@ export namespace domain {
 		    return a;
 		}
 	}
+	export class DiscoveryIssue {
+	    providerId: string;
+	    providerName?: string;
+	    code: string;
+	    severity: string;
+	    summary: string;
+	    hint?: string;
+	    detail?: string;
+	    listed?: number;
+	    retained?: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new DiscoveryIssue(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.providerId = source["providerId"];
+	        this.providerName = source["providerName"];
+	        this.code = source["code"];
+	        this.severity = source["severity"];
+	        this.summary = source["summary"];
+	        this.hint = source["hint"];
+	        this.detail = source["detail"];
+	        this.listed = source["listed"];
+	        this.retained = source["retained"];
+	    }
+	}
 	export class Filter {
 	    providerIds?: string[];
 	    providerKinds?: string[];
@@ -523,6 +587,7 @@ export namespace domain {
 	    managerX?: number;
 	    managerY?: number;
 	    managerPositionSet?: boolean;
+	    managerMaximised?: boolean;
 	    logRetentionDays?: number;
 	
 	    static createFrom(source: any = {}) {
@@ -552,6 +617,7 @@ export namespace domain {
 	        this.managerX = source["managerX"];
 	        this.managerY = source["managerY"];
 	        this.managerPositionSet = source["managerPositionSet"];
+	        this.managerMaximised = source["managerMaximised"];
 	        this.logRetentionDays = source["logRetentionDays"];
 	    }
 	}
@@ -726,10 +792,14 @@ export namespace domain {
 	    selector: string;
 	    goPackage?: string;
 	    jestProject?: string;
+	    jestTestName?: string;
 	    vitestProject?: string;
 	    cargoPackage?: string;
 	    cargoTargetKind?: string;
 	    cargoTargetName?: string;
+	    buildModule?: string;
+	    junitDisplayName?: string;
+	    titlePath?: string[];
 	    dotNetFilterProperty?: string;
 	    dotNetProject?: string;
 	    dotNetNUnitLegacy?: boolean;
@@ -760,10 +830,14 @@ export namespace domain {
 	        this.selector = source["selector"];
 	        this.goPackage = source["goPackage"];
 	        this.jestProject = source["jestProject"];
+	        this.jestTestName = source["jestTestName"];
 	        this.vitestProject = source["vitestProject"];
 	        this.cargoPackage = source["cargoPackage"];
 	        this.cargoTargetKind = source["cargoTargetKind"];
 	        this.cargoTargetName = source["cargoTargetName"];
+	        this.buildModule = source["buildModule"];
+	        this.junitDisplayName = source["junitDisplayName"];
+	        this.titlePath = source["titlePath"];
 	        this.dotNetFilterProperty = source["dotNetFilterProperty"];
 	        this.dotNetProject = source["dotNetProject"];
 	        this.dotNetNUnitLegacy = source["dotNetNUnitLegacy"];
@@ -797,14 +871,36 @@ export namespace domain {
 		    return a;
 		}
 	}
+	export class TestStatus {
+	    id: string;
+	    lastStatus: string;
+	    lastDurationMillis?: number;
+	    lastRunId?: string;
+	    lastFailure?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new TestStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.lastStatus = source["lastStatus"];
+	        this.lastDurationMillis = source["lastDurationMillis"];
+	        this.lastRunId = source["lastRunId"];
+	        this.lastFailure = source["lastFailure"];
+	    }
+	}
 	export class Snapshot {
 	    projectName: string;
 	    providerCount: number;
 	    testCount: number;
+	    catalogRevision: number;
 	    queuedCount: number;
 	    paused: boolean;
 	    discoveryState?: string;
 	    discoveryError?: string;
+	    discoveryIssues?: DiscoveryIssue[];
 	    running?: Run;
 	    recentRuns: Run[];
 	    tests?: TestCase[];
@@ -821,10 +917,12 @@ export namespace domain {
 	        this.projectName = source["projectName"];
 	        this.providerCount = source["providerCount"];
 	        this.testCount = source["testCount"];
+	        this.catalogRevision = source["catalogRevision"];
 	        this.queuedCount = source["queuedCount"];
 	        this.paused = source["paused"];
 	        this.discoveryState = source["discoveryState"];
 	        this.discoveryError = source["discoveryError"];
+	        this.discoveryIssues = this.convertValues(source["discoveryIssues"], DiscoveryIssue);
 	        this.running = this.convertValues(source["running"], Run);
 	        this.recentRuns = this.convertValues(source["recentRuns"], Run);
 	        this.tests = this.convertValues(source["tests"], TestCase);

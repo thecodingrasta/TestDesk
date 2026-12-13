@@ -80,10 +80,10 @@ test('switching projects accepts the returned snapshot as fresh after a polling 
   const switchEnd = source.indexOf('\nasync function refreshProject(', switchStart);
   assert.ok(switchStart >= 0 && switchEnd > switchStart);
   const context = {
-    Date: { now: () => 20000 }, lastStatusUpdate: 1000, statusRefreshFailed: true,
+    Date: { now: () => 20000 }, lastStatusUpdate: 1000, controlSettleUntil: 0, recordPauseState() {}, statusRefreshFailed: true,
     snapshot: null, startupState: { projectRoot: 'old' }, mode: 'compact',
     projectSwitchGeneration: 0, frontendLoadingOperations: new Set(),
-    catalogueTests: [], collapsedProviders: new Set(), filterOptionsKey: '',
+    catalogueTests: [], catalogueRevision: 0, collapsedProviders: new Set(), filterOptionsKey: '',
     selected: new Set(), expandedTests: new Set(), selectedRunId: '', lastTestsRenderKey: '',
     same: (a, b) => a === b,
     call: async () => ({ startup: { projectRoot: 'new' }, snapshot: { running: { id: 'new-run' } } }),
@@ -91,8 +91,10 @@ test('switching projects accepts the returned snapshot as fresh after a polling 
   };
   const acceptStart = source.indexOf('function acceptSnapshot(');
   const acceptEnd = source.indexOf('\nfunction statusUnavailable(', acceptStart);
-  assert.ok(acceptStart >= 0 && acceptEnd > acceptStart);
-  vm.runInNewContext(source.slice(acceptStart, acceptEnd) + '\n' + source.slice(switchStart, switchEnd), context);
+  const catalogueStart = source.indexOf('function setCatalogue(');
+  const catalogueEnd = source.indexOf('\nasync function syncCatalogue(', catalogueStart);
+  assert.ok(acceptStart >= 0 && acceptEnd > acceptStart && catalogueStart >= 0 && catalogueEnd > catalogueStart);
+  vm.runInNewContext(source.slice(acceptStart, acceptEnd) + '\n' + source.slice(catalogueStart, catalogueEnd) + '\n' + source.slice(switchStart, switchEnd), context);
   await context.switchProject('new');
   assert.equal(context.snapshot.running.id, 'new-run');
   assert.equal(context.lastStatusUpdate, 20000);
@@ -107,7 +109,7 @@ test('a failed poll marks status unavailable and a later poll restores it', asyn
   assert.ok(acceptStart >= 0 && acceptEnd > acceptStart && refreshStart >= 0 && refreshEnd > refreshStart);
   let fail = true;
   const context = {
-    Date: { now: () => 20000 }, lastStatusUpdate: 1000, statusRefreshFailed: false,
+    Date: { now: () => 20000 }, lastStatusUpdate: 1000, controlSettleUntil: 0, recordPauseState() {}, statusRefreshFailed: false,
     snapshot: null, startupState: { configured: true }, mode: 'compact',
     refreshInFlight: false, activeProjectsInFlight: false, activeProjectsRefreshFailed: false, lastActiveProjectsUpdate: 0,
     frontendLoadingOperations: new Set(), projectSwitchGeneration: 0,
@@ -143,7 +145,7 @@ test('an old project polling failure does not mark the new project unavailable',
   let rejectOldSnapshot;
   const oldSnapshot = new Promise((resolve, reject) => { rejectOldSnapshot = reject; });
   const context = {
-    Date: { now: () => 20000 }, lastStatusUpdate: 1000, statusRefreshFailed: false,
+    Date: { now: () => 20000 }, lastStatusUpdate: 1000, controlSettleUntil: 0, recordPauseState() {}, statusRefreshFailed: false,
     snapshot: null, startupState: { configured: true }, mode: 'compact',
     refreshInFlight: false, activeProjectsInFlight: false, activeProjectsRefreshFailed: false, lastActiveProjectsUpdate: 0,
     frontendLoadingOperations: new Set(), projectSwitchGeneration: 0,
