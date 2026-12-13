@@ -1,0 +1,13 @@
+{
+  "name": "java-maven",
+  "kind": "maven",
+  "requires": ["mvn", "java"],
+  "setup": [],
+  "providers": 1,
+  "discovered": 12,
+  "passed": 9,
+  "failed": 1,
+  "skipped": 2,
+  "unknown": 0,
+  "notes": "Measured with Maven Surefire: a full run reports 16 test cases (13 passed, 1 failed, 2 skipped). Surefire cannot list tests, so TestDesk reads the sources and lists 12 test methods; the four-case difference is the invocations of 1 parameterized method (3), 1 repeated method (2) and 1 dynamic factory (2), which exist only at run time and are settled together under their method (7 cases -> 3 methods). Includes a JUnit 4 class run by the vintage engine, a @Nested class, a test inherited from an abstract base class, and an unannotated helper that must not be listed."
+}

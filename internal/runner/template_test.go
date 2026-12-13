@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -70,5 +71,34 @@ func TestDotNetProjectScopeOnlyAppliesToBuiltInRun(t *testing.T) {
 	got, err = RenderCommand(spec, data)
 	if err != nil || got.Args[1] != "." || len(got.Args) != len(spec.Args) {
 		t.Fatalf("custom command changed: %+v %v", got, err)
+	}
+}
+
+func TestEveryPlaceholderRendersFromItsSourceAndAnUnknownOneIsLeftAlone(t *testing.T) {
+	provider := domain.Provider{ID: "p1", Name: "Provider One", Kind: domain.ProviderGo, Root: "svc"}
+	test := &domain.TestCase{ID: "t1", Name: "short", FullName: "pkg.short", Selector: "sel", GoPackage: "./pkg", File: "a_test.go", BuildModule: "mod/api"}
+	data := TemplateData{ProjectRoot: "/proj", Provider: provider, Test: test, ArtifactPath: filepath.Join("run", "item.xml")}
+	for placeholder, want := range map[string]string{
+		"project.root": "/proj", "provider.id": "p1", "provider.name": "Provider One", "provider.root": "svc", "provider.kind": "go-test",
+		"artifact.path": filepath.Join("run", "item.xml"), "artifact.name": "item.xml", "artifact.dir": filepath.Join("run", "item.xml") + ".d",
+		"test.id": "t1", "test.name": "short", "test.fullName": "pkg.short", "test.selector": "sel", "test.goPackage": "./pkg", "test.file": "a_test.go",
+		"test.buildModule": "mod/api", " test.id ": "t1", "test.unknown": "{{test.unknown}}",
+	} {
+		if got := render("{{"+placeholder+"}}", data); got != want {
+			t.Errorf("{{%s}} = %q, want %q", placeholder, got, want)
+		}
+	}
+	// Without a test, test placeholders are empty, and the build module is the root.
+	data.Test = nil
+	for _, placeholder := range []string{"test.id", "test.name", "test.fullName", "test.selector", "test.goPackage", "test.file"} {
+		if got := render("{{"+placeholder+"}}", data); got != "" {
+			t.Errorf("{{%s}} without a test = %q", placeholder, got)
+		}
+	}
+	if got := render("{{test.buildModule}}", data); got != "." {
+		t.Errorf("a missing build module is the root: %q", got)
+	}
+	if got := Preview(domain.CommandSpec{Exe: "tool", Args: []string{"plain", "has space", `has"quote`}}); got != `tool plain "has space" "has\"quote"` {
+		t.Errorf("Preview: %s", got)
 	}
 }

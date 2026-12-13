@@ -1,0 +1,13 @@
+{
+  "name": "node-jest",
+  "kind": "jest",
+  "requires": ["node", "npm"],
+  "setup": [["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"]],
+  "providers": 1,
+  "discovered": 133,
+  "passed": 130,
+  "failed": 2,
+  "skipped": 1,
+  "unknown": 0,
+  "notes": "Measured with jest --json: 133 tests (130 pass, 2 fail, 1 skipped) in 3 files. Jest cannot list test names without running, but a never-matching --testNamePattern makes it load every file and register its tests without running any, and its JSON report then names all 133. TestDesk lists from that report and selects one test with an anchored --testNamePattern."
+}

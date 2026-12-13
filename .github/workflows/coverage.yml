@@ -1,0 +1,127 @@
+name: Coverage
+
+# One Linux job runs every Go test, including the opt-in ones that drive the real
+# tools (Jest, Vitest, Cypress, Cargo, .NET, Maven, Gradle), and counts statements
+# across all packages, so code that only a cross-package or real-tool test reaches
+# is counted. A pull request is checked against the floor in scripts/coverage_floor.txt.
+# A push to main also publishes the figure for the README badge.
+
+on:
+  workflow_dispatch:
+  pull_request:
+  push:
+    branches: [main, master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: coverage-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  coverage:
+    name: Test coverage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      TESTDESK_REAL_CORPUS: '1'
+      TESTDESK_REAL_CARGO_TESTS: '1'
+      TESTDESK_REAL_DOTNET_TESTS: '1'
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_GENERATE_ASPNET_CERTIFICATE: 'false'
+      GOFLAGS: -tags=webkit2_41
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install system dependencies
+        run: |
+          bash scripts/install_linux_deps.sh
+          sudo apt-get install -y --no-install-recommends xvfb libgtk-3-0t64 libgbm1 libnotify4 libnss3 libxss1 libasound2t64 libxtst6 xauth
+      - name: Prepare isolated provider fixtures
+        run: |
+          echo "TESTDESK_CONFIG_HOME=$RUNNER_TEMP/testdesk-coverage-config" >> "$GITHUB_ENV"
+          npm install --global npm@11.6.2 --ignore-scripts --no-fund
+          python scripts/prepare_provider_tests.py --root "$RUNNER_TEMP/testdesk-providers"
+          echo "TESTDESK_JEST_INSTALL=$RUNNER_TEMP/testdesk-providers/node" >> "$GITHUB_ENV"
+          echo "TESTDESK_VITEST_FIXTURE=$RUNNER_TEMP/testdesk-providers/node" >> "$GITHUB_ENV"
+          mvn --version
+          gradle --version
+      - name: Run every test and record statement coverage
+        run: >
+          go test ./... -count=1 -timeout=100m -covermode=atomic
+          -coverprofile=coverage.out
+          -coverpkg=./internal/...,./cmd/...,./tools/...,./scripts/...
+      - name: Report coverage and enforce the floor
+        run: |
+          python scripts/coverage_report.py coverage.out --top 30 --floor scripts/coverage_floor.txt --badge coverage-badge/coverage.json | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: coverage
+          path: |
+            coverage.out
+            coverage-badge/coverage.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # The badge lives on its own branch so main stays free of generated files. Only the
+  # push to main reaches this job, and it is the only job that can write to the repository.
+  publish-badge:
+    name: Publish coverage badge
+    needs: coverage
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: coverage
+          path: coverage
+      - name: Commit the badge to the badges branch
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          remote="https://x-access-token:${GITHUB_TOKEN}@github.com/${REPOSITORY}.git"
+          if git ls-remote --exit-code --heads "$remote" badges >/dev/null 2>&1; then
+            git clone --quiet --depth 1 --branch badges "$remote" badges
+          else
+            git init --quiet badges
+            git -C badges checkout --quiet --orphan badges
+            git -C badges remote add origin "$remote"
+          fi
+          cp coverage/coverage-badge/coverage.json badges/coverage.json
+          cd badges
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add coverage.json
+          if git diff --cached --quiet; then
+            echo 'The badge is unchanged.'
+            exit 0
+          fi
+          git commit --quiet -m "Update coverage badge"
+          git push --quiet origin badges

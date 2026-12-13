@@ -7,12 +7,13 @@ What the GitHub Actions workflows do, and the repository settings they rely on. 
 | Workflow | Runs | Purpose |
 | --- | --- | --- |
 | [Native validation](../.github/workflows/ci.yml) | Pull requests, pushes to `main`, manual, and as the first step of a release | Tests and validates on Windows, Linux and both macOS architectures, with real-provider tests, a vulnerability scan and workflow linting |
+| [Coverage](../.github/workflows/coverage.yml) | Pull requests, pushes to `main`, manual | Runs every Go test with the real tools, enforces the coverage floor, and on `main` publishes the README badge figure to the `badges` branch |
 | [Draft release](../.github/workflows/release.yml) | Manual, with an existing tag | Builds the packages, tests each download on a clean runner and creates a draft |
 | [CodeQL](../.github/workflows/codeql.yml) | Pull requests, pushes to `main`, weekly | Code scanning for Go, JavaScript and Python |
 
 The real-provider job prepares disposable, version-pinned test tools and a NuGet cache before it turns on the opt-in integration tests. The shipped frontend has no npm dependencies; `scripts/fixtures/providers` is only test tooling.
 
-Validation and CodeQL have read-only tokens. Only the draft-creation job can write repository contents. Actions are pinned by commit, checkout doesn't keep credentials, and fork pull requests get no secrets. No workflow publishes a release or merges anything.
+Validation, CodeQL and the coverage run have read-only tokens. Only two jobs can write repository contents: draft creation, and the badge publisher, which runs on pushes to `main` only and can write only the `badges` branch. Actions are pinned by commit, checkout doesn't keep credentials, and fork pull requests get no secrets. No workflow publishes a release or merges anything.
 
 GitHub's [standard hosted runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) are free for public repositories. Private repositories use the account's Actions allowance. Artifacts expire after 14 days, so the draft release is the permanent copy.
 
@@ -32,7 +33,7 @@ While the repository is private, the **Vulnerabilities** job (`govulncheck`) is 
 
 `govulncheck` reports known advisories in production imports. It doesn't replace review or testing.
 
-The test-only Jest fixture inherits [GHSA-gcqx-w48m-w2h4](https://github.com/advisories/GHSA-gcqx-w48m-w2h4), a low-severity `deepmerge` advisory with no patched release. It handles repository-controlled fixture configuration in disposable, unprivileged jobs and isn't shipped. Provider setup rejects moderate or higher npm findings. Overrides for fixable glob and minimatch advisories can go once upstream updates make them unnecessary.
+The test-only Jest fixture inherits [GHSA-gcqx-w48m-w2h4](https://github.com/advisories/GHSA-gcqx-w48m-w2h4), a low-severity `deepmerge` advisory with no patched release. It handles repository-controlled fixture configuration in disposable, unprivileged jobs and isn't shipped. Provider setup rejects moderate or higher npm findings. The fixture pins `cross-spawn`, `glob`, `minimatch` and `test-exclude` through npm `overrides` because the Jest and Vitest dependency trees still ask for releases with published advisories. Drop an override once its upstream no longer needs it.
 
 ## CodeRabbit
 

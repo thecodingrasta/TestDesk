@@ -1,0 +1,13 @@
+{
+  "name": "java-gradle",
+  "kind": "gradle",
+  "requires": ["gradle", "java"],
+  "setup": [],
+  "providers": 1,
+  "discovered": 12,
+  "passed": 6,
+  "failed": 1,
+  "skipped": 2,
+  "unknown": 3,
+  "notes": "Same sources as java-maven, measured with Gradle: 16 test cases (13 passed, 1 failed, 2 skipped). TestDesk lists the 12 methods from the sources. Gradle reports a parameterized, repeated or dynamic invocation by its display name alone (\"[1] 1\", \"repetition 1 of 2\", \"one\"), with no method name, so after a whole-provider run the 3 templated methods in one class cannot be attributed and stay unknown instead of being guessed. Running each of them on its own settles it."
+}

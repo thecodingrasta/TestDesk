@@ -13,7 +13,7 @@ import (
 	"github.com/thecodingrasta/testdesk/internal/mcpbridge"
 )
 
-const desktopVersion = "1.42.0"
+const desktopVersion = "1.46.0"
 
 func main() {
 	if len(os.Args) > 1 {

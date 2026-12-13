@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -171,7 +172,8 @@ func (o *Owner) authorise(conn net.Conn) {
 	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
 	reader := bufio.NewReader(conn)
 	token, err := reader.ReadSlice('\n')
-	if err != nil || strings.TrimSpace(string(token)) != o.token {
+	// Compared in constant time: any process on the machine can reach the port.
+	if err != nil || subtle.ConstantTimeCompare([]byte(strings.TrimSpace(string(token))), []byte(o.token)) != 1 {
 		_ = conn.Close()
 		return
 	}

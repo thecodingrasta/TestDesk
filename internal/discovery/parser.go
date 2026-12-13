@@ -5,14 +5,16 @@ import (
 	"crypto/sha1"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"go/token"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/thecodingrasta/testdesk/internal/domain"
 )
@@ -94,7 +96,7 @@ func parseDotNetList(provider domain.Provider, stdout string) []domain.TestCase 
 			strings.HasPrefix(lower, "determining projects") {
 			continue
 		}
-		if (collecting || strings.HasPrefix(rawLine, " ") || strings.HasPrefix(rawLine, "\t")) && dotNetTestIdentifier(line) {
+		if dotNetListRow(rawLine, line, collecting) {
 			fullName := strings.TrimSpace(strings.TrimPrefix(line, "-"))
 			seenCount[fullName]++
 			tc := newCase(provider, dotNetDisplayName(fullName), fullName, fullName, "", 0, nil)
@@ -107,21 +109,74 @@ func parseDotNetList(provider domain.Provider, stdout string) []domain.TestCase 
 	return sortCases(tests)
 }
 
-func dotNetTestIdentifier(value string) bool {
+// dotNetListRow reports whether a line of `dotnet test --list-tests` output is a
+// test. Inside the "following tests" list every row is a test, whatever its
+// display name contains; outside it, only lines that look like a qualified test
+// name are accepted, so build output cannot be mistaken for tests.
+func dotNetListRow(rawLine string, line string, collecting bool) bool {
+	if collecting {
+		// Test rows are printed with a four-space (or tab) indent. Build chatter
+		// between projects uses a two-space indent, so an indented row may carry
+		// any display name, while a shallower line must still look like a
+		// qualified test name.
+		if strings.HasPrefix(rawLine, "    ") || strings.HasPrefix(rawLine, "\t") {
+			return dotNetFreeTextRow(line)
+		}
+		return dotNetListedTest(line)
+	}
+	indented := strings.HasPrefix(rawLine, " ") || strings.HasPrefix(rawLine, "\t")
+	return indented && dotNetTestIdentifier(line)
+}
+
+// dotNetFreeTextRow accepts a row at test-row indentation. A display name is
+// free text: xunit's DisplayName and NUnit's short names have no namespace and
+// no dot ("Adds_Cases(1,2,3)", "Custom name [ok](n: 1)").
+func dotNetFreeTextRow(value string) bool {
 	trimmed := strings.TrimSpace(strings.TrimPrefix(value, "-"))
-	if trimmed == "" {
+	if trimmed == "" || dotNetNoise(trimmed) {
 		return false
 	}
+	first, _ := utf8.DecodeRuneInString(trimmed)
+	if !unicode.IsLetter(first) && !unicode.IsDigit(first) && first != '_' && first != '@' && first != '`' && first != '[' && first != '<' {
+		return false
+	}
+	if containsControl(trimmed) {
+		return false
+	}
+	return true
+}
+
+// msbuildDiagnostic matches compiler and MSBuild diagnostics in their canonical
+// shapes: "File.cs(3,1): error CS1002: ..." and "MSBUILD : error MSB1009: ...".
+// The location form is anchored on the closing parenthesis of a line/column pair
+// and the other form on the text before any argument list, so a test whose
+// parameters merely contain the words "error" or "warning" is never mistaken for one.
+var msbuildDiagnostic = regexp.MustCompile(`(?i)(?:\(\d+(?:,\d+){0,3}\):\s*(?:error|warning)\s)|(?:^[^(]*:\s*(?:error|warning)\s+[a-z]+\d+)`)
+
+// msbuildSummary matches the build totals "0 Warning(s)" and "1 Error(s)".
+var msbuildSummary = regexp.MustCompile(`(?i)^\d+\s+(?:warning|error)\(s\)\s*$`)
+
+// dotNetNoise recognises build and runner output that is never a test row.
+func dotNetNoise(trimmed string) bool {
 	lower := strings.ToLower(trimmed)
-	if strings.Contains(lower, ": warning ") ||
-		strings.Contains(lower, ": error ") ||
-		strings.Contains(lower, " -> ") ||
+	if msbuildDiagnostic.MatchString(trimmed) {
+		return true
+	}
+	// A parameterised test is "Namespace.Class.Method(arg: value, ...)". Only the
+	// part before the argument list names the test; arguments are arbitrary text
+	// (they may mention paths, "->", "Build succeeded" and so on).
+	head := lower
+	if index := strings.Index(head, "("); index >= 0 {
+		head = head[:index]
+	}
+	return msbuildSummary.MatchString(trimmed) ||
+		strings.Contains(head, " -> ") ||
 		strings.HasPrefix(lower, "determining projects to restore") ||
 		strings.HasPrefix(lower, "all projects are up-to-date for restore") ||
 		strings.HasPrefix(lower, "restoring packages") ||
 		strings.HasPrefix(lower, "restore completed") ||
-		strings.Contains(lower, "build succeeded") ||
-		strings.Contains(lower, "time elapsed") ||
+		strings.Contains(head, "build succeeded") ||
+		strings.Contains(head, "time elapsed") ||
 		strings.HasPrefix(lower, "microsoft (r)") ||
 		strings.HasPrefix(lower, "copyright") ||
 		strings.HasPrefix(lower, "test run") ||
@@ -135,13 +190,70 @@ func dotNetTestIdentifier(value string) bool {
 		strings.HasSuffix(lower, ".csproj") ||
 		strings.HasSuffix(lower, ".csproj]") ||
 		strings.HasSuffix(lower, ".props]") ||
-		strings.HasSuffix(lower, ".targets]") {
+		strings.HasSuffix(lower, ".targets]")
+}
+
+func dotNetTestIdentifier(value string) bool {
+	trimmed := strings.TrimSpace(strings.TrimPrefix(value, "-"))
+	if trimmed == "" || dotNetNoise(trimmed) {
+		return false
+	}
+	// Outside the official list a row must be a dot-qualified name. A colon alone
+	// is not evidence: it also appears in banner and progress text ("Another: line").
+	head := trimmed
+	if index := strings.Index(head, "("); index >= 0 {
+		head = head[:index]
+	}
+	if !strings.Contains(head, ".") || strings.ContainsAny(head, " \t") && !dotNetNameWithSpaces.MatchString(head) {
 		return false
 	}
 	return dotNetTestPattern.MatchString(trimmed)
 }
 
-var dotNetTestPattern = regexp.MustCompile(`^[A-Za-z_@` + "`" + `][A-Za-z0-9_.:\+` + "`" + `<>,\s-]*[.:][A-Za-z0-9_.:` + "`" + `<>,\s-]+(?:\([^\r\n]*\))?$`)
+// dotNetNameWithSpaces admits generic and display names that contain spaces after
+// a qualified prefix, such as "Ns.Class.Method<int, string>" or "Ns.Class.Does thing".
+var dotNetNameWithSpaces = regexp.MustCompile(`^[A-Za-z_@` + "`" + `][A-Za-z0-9_@` + "`" + `]*(?:\.[A-Za-z0-9_@` + "`" + `<>,\s-]+)+$`)
+
+// containsControl reports control characters (category Cc, other than tab). A test
+// name may legitimately hold invisible format characters such as a zero-width
+// space or a byte-order mark, which tests of text handling use on purpose; only
+// genuine control codes mean the line is not test text.
+func containsControl(text string) bool {
+	for _, r := range text {
+		if unicode.IsControl(r) && r != '\t' {
+			return true
+		}
+	}
+	return false
+}
+
+// dotNetListedTest accepts a row inside the official test list. The name before
+// any argument list must start like an identifier and be qualified; beyond that
+// it may hold any printable text, because DisplayName and theory data are free
+// text (quotes, brackets, slashes, unicode, truncation markers).
+func dotNetListedTest(value string) bool {
+	trimmed := strings.TrimSpace(strings.TrimPrefix(value, "-"))
+	if trimmed == "" || dotNetNoise(trimmed) {
+		return false
+	}
+	first, _ := utf8.DecodeRuneInString(trimmed)
+	if !unicode.IsLetter(first) && first != '_' && first != '@' && first != '`' {
+		return false
+	}
+	head := trimmed
+	if index := strings.Index(head, "("); index >= 0 {
+		head = head[:index]
+	}
+	if !strings.ContainsAny(head, ".:") {
+		return false
+	}
+	if containsControl(trimmed) {
+		return false
+	}
+	return true
+}
+
+var dotNetTestPattern = regexp.MustCompile(`^[A-Za-z_@` + "`" + `][A-Za-z0-9_.:\+` + "`" + `<>,\s-]*[.:][A-Za-z0-9_.:` + "`" + `<>,\s-]+(?:\([^\r\n]*)?$`)
 
 // IdentifyDotNetAdapters compares two adapter-rendered lists without trying to
 // reconstruct names: the separator can also occur inside test arguments.
@@ -219,7 +331,7 @@ func IdentifyStreamedTestLine(provider domain.Provider, rawLine string) (bool, s
 			return false, ""
 		}
 		name := strings.TrimSpace(event.Output)
-		if token.IsIdentifier(name) && (strings.HasPrefix(name, "Test") || strings.HasPrefix(name, "Example") || strings.HasPrefix(name, "Fuzz") || strings.HasPrefix(name, "Benchmark")) {
+		if isGoTestName(name) {
 			return true, name
 		}
 		return false, ""
@@ -323,13 +435,10 @@ func parseVitestFlat(provider domain.Provider, records []any) ([]domain.TestCase
 		if location, ok := entry["location"].(map[string]any); ok {
 			line = int(firstNumber(location, "line"))
 		}
-		test := newCase(provider, name, name, name, file, line, nil)
-		test.VitestProject = project
-		identity, err := json.Marshal([]string{provider.ID, name, file, project})
+		test, err := NewVitestCase(provider, name, file, project, line, nil)
 		if err != nil {
-			return nil, fmt.Errorf("encode Vitest test identity: %w", err)
+			return nil, err
 		}
-		test.ID = stableID(string(identity))
 		if seen[test.ID] {
 			return nil, fmt.Errorf("Vitest discovery returned duplicate test identities for %q in %q", name, file)
 		}
@@ -339,6 +448,19 @@ func parseVitestFlat(provider domain.Provider, records []any) ([]domain.TestCase
 	return sortCases(tests), nil
 }
 
+// NewVitestCase builds the catalog entry for one Vitest test. A test is
+// identified by its name, file and project together, because the same name can
+// occur in several files and projects.
+func NewVitestCase(provider domain.Provider, name, file, project string, line int, tags []string) (domain.TestCase, error) {
+	test := newCase(provider, name, name, name, file, line, tags)
+	test.VitestProject = project
+	identity, err := json.Marshal([]string{provider.ID, name, file, project})
+	if err != nil {
+		return domain.TestCase{}, fmt.Errorf("encode Vitest test identity: %w", err)
+	}
+	test.ID = stableID(string(identity))
+	return test, nil
+}
 func walkVitest(node any, provider domain.Provider, parents []string, tests *[]domain.TestCase) {
 	switch value := node.(type) {
 	case []any:
@@ -383,74 +505,17 @@ func parseGoList(provider domain.Provider, stdout string) []domain.TestCase {
 	return sortCases(tests)
 }
 
+// parseGoJSONList is the strict form: any package that exited non-zero is an
+// error. Callers that can use a partial listing call ParseDetailed instead.
 func parseGoJSONList(provider domain.Provider, stdout string) ([]domain.TestCase, error) {
-	var tests []domain.TestCase
-	packages := make(map[string]bool)
-	outputs := make(map[string]*strings.Builder)
-	for _, raw := range strings.Split(stdout, "\n") {
-		if strings.TrimSpace(raw) == "" {
-			continue
-		}
-		var event struct {
-			Action  string `json:"Action"`
-			Package string `json:"Package"`
-			Test    string `json:"Test"`
-			Output  string `json:"Output"`
-		}
-		if err := json.Unmarshal([]byte(raw), &event); err != nil {
-			return nil, fmt.Errorf("invalid Go discovery event: %w", err)
-		}
-		if event.Action == "build-output" {
-			continue
-		}
-		if event.Package == "" {
-			return nil, fmt.Errorf("Go discovery event %q omitted package", event.Action)
-		}
-		if event.Test != "" {
-			return nil, fmt.Errorf("unexpected test-level Go discovery event for %q", event.Test)
-		}
-		finished, started := packages[event.Package]
-		switch event.Action {
-		case "start":
-			if started {
-				return nil, fmt.Errorf("Go discovery repeated package %q", event.Package)
-			}
-			packages[event.Package] = false
-			outputs[event.Package] = &strings.Builder{}
-			continue
-		case "pass", "skip":
-			if !started || finished {
-				return nil, fmt.Errorf("unexpected Go discovery completion for %q", event.Package)
-			}
-			packages[event.Package] = true
-			continue
-		case "output":
-			if !started || finished {
-				return nil, fmt.Errorf("Go discovery output outside package %q", event.Package)
-			}
-		default:
-			return nil, fmt.Errorf("unexpected Go discovery action %q", event.Action)
-		}
-		outputs[event.Package].WriteString(event.Output)
+	result, err := parseGoJSONListDetailed(provider, stdout)
+	if err != nil {
+		return nil, err
 	}
-	if len(packages) == 0 {
-		return nil, fmt.Errorf("Go discovery did not report any packages")
+	if len(result.Issues) > 0 {
+		return nil, errors.New(result.Issues[0].Message())
 	}
-	for pkg, finished := range packages {
-		if !finished {
-			return nil, fmt.Errorf("Go discovery did not finish package %q", pkg)
-		}
-		for _, output := range strings.Split(outputs[pkg].String(), "\n") {
-			name := strings.TrimSpace(output)
-			if !token.IsIdentifier(name) || (!strings.HasPrefix(name, "Test") && !strings.HasPrefix(name, "Example") && !strings.HasPrefix(name, "Fuzz") && !strings.HasPrefix(name, "Benchmark")) {
-				continue
-			}
-			test := newCase(provider, name, pkg+"."+name, name, "", 0, nil)
-			test.GoPackage = pkg
-			tests = append(tests, test)
-		}
-	}
-	return sortCases(tests), nil
+	return result.Tests, nil
 }
 
 func parsePytestCollect(provider domain.Provider, stdout string) []domain.TestCase {

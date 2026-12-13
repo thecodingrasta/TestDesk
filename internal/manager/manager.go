@@ -70,6 +70,9 @@ type Manager struct {
 	stopRequested   bool
 	discoveryStatus DiscoveryStatus
 	catalogLoadedAt time.Time
+	// catalogRevision counts catalogue reloads and result updates, so a client can
+	// tell cheaply that it must refresh what it shows.
+	catalogRevision uint64
 	streamedTests   map[string]domain.Status
 	itemPassedBase  int
 	itemFailedBase  int
@@ -100,6 +103,7 @@ func New(projectRoot string, cfg domain.ProjectConfig, proc runner.Runner) (*Man
 		tests[test.ID] = test
 	}
 	m := &Manager{projectRoot: projectRoot, cfg: cfg, store: st, runner: proc, discoveryGate: make(chan struct{}, 1), tests: tests, catalogLoadedAt: modTime, pauseChanged: make(chan struct{})}
+	m.restoreDiscoveryStatus()
 	if cfg.UI.LogRetentionDays > 0 {
 		_, _ = st.Prune(cfg.UI.LogRetentionDays)
 	}
@@ -190,23 +194,25 @@ func resultErrString(err error) string {
 
 // DiscoveryStatus describes observed discovery activity without retaining output.
 type DiscoveryStatus struct {
-	Active            bool       `json:"active"`
-	Outcome           string     `json:"outcome"`
-	Phase             string     `json:"phase,omitempty"`
-	ProviderID        string     `json:"providerId,omitempty"`
-	ProviderName      string     `json:"providerName,omitempty"`
-	Current           int        `json:"current"`
-	Total             int        `json:"total"`
-	TestCount         int        `json:"testCount"`
-	ProviderFailures  int        `json:"providerFailures"`
-	SucceededProvider int        `json:"succeededProviders"`
-	Warning           string     `json:"warning,omitempty"`
-	StartedAt         *time.Time `json:"startedAt,omitempty"`
-	ProviderStartedAt *time.Time `json:"providerStartedAt,omitempty"`
-	LastOutputAt      *time.Time `json:"lastOutputAt,omitempty"`
-	FinishedAt        *time.Time `json:"finishedAt,omitempty"`
-	ElapsedMillis     int64      `json:"elapsedMillis"`
-	QuietMillis       *int64     `json:"quietMillis,omitempty"`
+	Active            bool   `json:"active"`
+	Outcome           string `json:"outcome"`
+	Phase             string `json:"phase,omitempty"`
+	ProviderID        string `json:"providerId,omitempty"`
+	ProviderName      string `json:"providerName,omitempty"`
+	Current           int    `json:"current"`
+	Total             int    `json:"total"`
+	TestCount         int    `json:"testCount"`
+	ProviderFailures  int    `json:"providerFailures"`
+	SucceededProvider int    `json:"succeededProviders"`
+	Warning           string `json:"warning,omitempty"`
+	// Issues lists each provider-level problem in structured form.
+	Issues            []domain.DiscoveryIssue `json:"issues,omitempty"`
+	StartedAt         *time.Time              `json:"startedAt,omitempty"`
+	ProviderStartedAt *time.Time              `json:"providerStartedAt,omitempty"`
+	LastOutputAt      *time.Time              `json:"lastOutputAt,omitempty"`
+	FinishedAt        *time.Time              `json:"finishedAt,omitempty"`
+	ElapsedMillis     int64                   `json:"elapsedMillis"`
+	QuietMillis       *int64                  `json:"quietMillis,omitempty"`
 }
 
 func (m *Manager) DiscoveryStatus() DiscoveryStatus {
@@ -251,6 +257,8 @@ func (m *Manager) DiscoverWithProgress(ctx context.Context, onProgress DiscoverP
 	m.mu.Unlock()
 	providerFailures := 0
 	providerSuccesses := 0
+	providerTotal := 0
+	var issues []domain.DiscoveryIssue
 	defer func() {
 		finished := time.Now().UTC()
 		m.mu.Lock()
@@ -259,6 +267,7 @@ func (m *Manager) DiscoverWithProgress(ctx context.Context, onProgress DiscoverP
 		m.discoveryStatus.TestCount = len(found)
 		m.discoveryStatus.ProviderFailures = providerFailures
 		m.discoveryStatus.SucceededProvider = providerSuccesses
+		m.discoveryStatus.Issues = append([]domain.DiscoveryIssue(nil), issues...)
 		switch {
 		case ctx.Err() != nil:
 			m.discoveryStatus.Outcome = "cancelled"
@@ -277,7 +286,14 @@ func (m *Manager) DiscoverWithProgress(ctx context.Context, onProgress DiscoverP
 		default:
 			m.discoveryStatus.Outcome = "completed"
 		}
+		if m.discoveryStatus.Warning == "" && len(issues) > 0 {
+			// Notices (a provider listed its tests but something deserves attention)
+			// do not change the outcome, yet clients still need the explanation.
+			m.discoveryStatus.Warning = summariseIssues(issues, providerTotal)
+		}
+		saved := m.discoveryStatus
 		m.mu.Unlock()
+		m.persistDiscoveryStatus(saved)
 	}()
 	callback := onProgress
 	onProgress = func(progress DiscoverProgress) {
@@ -304,8 +320,8 @@ func (m *Manager) DiscoverWithProgress(ctx context.Context, onProgress DiscoverP
 	}
 	providers := m.enabledProviders()
 	all := make([]domain.TestCase, 0)
-	var messages []string
 	total := len(providers)
+	providerTotal = total
 
 	if onProgress != nil {
 		onProgress(DiscoverProgress{
@@ -318,18 +334,25 @@ func (m *Manager) DiscoverWithProgress(ctx context.Context, onProgress DiscoverP
 	}
 
 	old := m.catalogMap()
-	preserveProvider := func(provider domain.Provider, cause error) {
-		providerFailures++
-		count := 0
+	// retain keeps earlier results for a provider (or one Go package of it) so a
+	// failed refresh never erases what was known. pkg == "" retains the provider.
+	retain := func(provider domain.Provider, pkg string) int {
+		retained := 0
 		for _, test := range old {
-			if test.ProviderID == provider.ID {
+			if test.ProviderID == provider.ID && (pkg == "" || test.GoPackage == pkg) {
 				all = append(all, test)
-				count++
+				retained++
 			}
 		}
-		messages = append(messages, fmt.Sprintf("%s: %v (retained %d previously discovered tests)", provider.ID, cause, count))
+		return retained
+	}
+	// preserveProvider records a failed provider as a structured issue.
+	preserveProvider := func(provider domain.Provider, issue domain.DiscoveryIssue) {
+		providerFailures++
+		issue.Retained = retain(provider, "")
+		issues = append(issues, issue)
 		if onProgress != nil {
-			onProgress(DiscoverProgress{Provider: provider, Total: total, DiscoveredTotal: len(all), ProviderTests: count, Phase: "provider_failed", Detail: cause.Error()})
+			onProgress(DiscoverProgress{Provider: provider, Total: total, DiscoveredTotal: len(all), ProviderTests: issue.Retained, Phase: "provider_failed", Detail: issue.Summary})
 		}
 	}
 	for idx, provider := range providers {
@@ -345,6 +368,41 @@ func (m *Manager) DiscoverWithProgress(ctx context.Context, onProgress DiscoverP
 				Detail:          fmt.Sprintf("Scanning %d/%d (%s)…", current, total, provider.Name),
 			})
 		}
+		if isJUnitSourceDiscovery(provider) || isCypressSpecDiscovery(provider) {
+			var scanned []domain.TestCase
+			var scanIssue *domain.DiscoveryIssue
+			if isCypressSpecDiscovery(provider) {
+				scanned, scanIssue = m.scanCypressSpecs(provider)
+				var listIssue *domain.DiscoveryIssue
+				scanned, listIssue = m.expandCypressCases(ctx, provider, scanned)
+				if listIssue != nil {
+					issues = append(issues, *listIssue)
+				}
+			} else {
+				scanned, scanIssue = m.scanJUnitSource(provider)
+			}
+			if scanIssue != nil && scanIssue.Severity == domain.IssueError {
+				preserveProvider(provider, *scanIssue)
+				continue
+			}
+			if scanIssue != nil {
+				issues = append(issues, *scanIssue)
+			}
+			for pIdx := range scanned {
+				if previous, ok := old[scanned[pIdx].ID]; ok {
+					scanned[pIdx].LastStatus = previous.LastStatus
+					scanned[pIdx].LastDurationMillis = previous.LastDurationMillis
+					scanned[pIdx].LastRunID = previous.LastRunID
+					scanned[pIdx].LastFailure = previous.LastFailure
+				}
+			}
+			all = append(all, scanned...)
+			providerSuccesses++
+			if onProgress != nil {
+				onProgress(DiscoverProgress{Provider: provider, Current: current, Total: total, DiscoveredTotal: len(all), ProviderTests: len(scanned), Phase: "provider_done", Detail: fmt.Sprintf("Found %d test(s) in %s (%d/%d)", len(scanned), provider.Name, current, total)})
+			}
+			continue
+		}
 		if provider.Discover.Command.IsZero() || strings.EqualFold(provider.Discover.Parser, "none") {
 			// A provider without discovery cannot refresh its previous catalog.
 			for _, test := range old {
@@ -354,9 +412,17 @@ func (m *Manager) DiscoverWithProgress(ctx context.Context, onProgress DiscoverP
 			}
 			continue
 		}
+		if ctx.Err() != nil {
+			// Cancelled: keep what was known for this and every remaining provider
+			// and stop, instead of recording one failure per provider.
+			for _, rest := range providers[idx:] {
+				retain(rest, "")
+			}
+			break
+		}
 		cmd, err := runner.RenderCommand(provider.Discover.Command, runner.TemplateData{ProjectRoot: m.projectRoot, Provider: provider})
 		if err != nil {
-			preserveProvider(provider, err)
+			preserveProvider(provider, classifyDiscoveryError(provider, err))
 			continue
 		}
 		checkDotNetAdapters := isBuiltInDotNetDiscovery(provider)
@@ -371,7 +437,7 @@ func (m *Manager) DiscoverWithProgress(ctx context.Context, onProgress DiscoverP
 		var lastTestName string
 		var goProgress discovery.GoJSONProgress
 
-		result, err := m.runner.Run(ctx, cmd, func(event runner.Event) {
+		streamEvents := func(event runner.Event) {
 			if event.Type == runner.EventStdout || event.Type == runner.EventStderr {
 				now := time.Now().UTC()
 				m.mu.Lock()
@@ -435,38 +501,94 @@ func (m *Manager) DiscoverWithProgress(ctx context.Context, onProgress DiscoverP
 					LatestTest:      lastTestName,
 				})
 			}
-		})
-
-		if err != nil || result.ExitCode != 0 || result.TimedOut || ctx.Err() != nil {
-			if err == nil {
-				if ctx.Err() != nil {
-					err = ctx.Err()
-				} else {
-					err = fmt.Errorf("discovery did not complete successfully (exit code %d, timed out: %t)", result.ExitCode, result.TimedOut)
-				}
+		}
+		result, err := m.runner.Run(ctx, cmd, streamEvents)
+		if retryAfterTimeout(result.TimedOut, ctx.Err()) {
+			// A cold build can outlast the discovery timeout. The killed attempt
+			// leaves compiled output behind, so one more attempt usually completes.
+			if onProgress != nil {
+				onProgress(DiscoverProgress{Provider: provider, Current: current, Total: total, DiscoveredTotal: len(all), Phase: "retrying", Detail: fmt.Sprintf("%s timed out; retrying once", provider.Name)})
 			}
-			preserveProvider(provider, err)
+			providerLiveCount, lastTestName, goProgress = 0, "", discovery.GoJSONProgress{}
+			result, err = m.runner.Run(ctx, cmd, streamEvents)
+		}
+
+		failed := err != nil || result.ExitCode != 0 || result.TimedOut || ctx.Err() != nil
+		var tolerated discovery.Result
+		toleratedListing := false
+		if failed && ctx.Err() == nil && !result.TimedOut && !result.Finished.IsZero() && discovery.TolerantExit(provider) {
+			// Some tools exit non-zero after listing (a Go TestMain gate does this in
+			// -list mode). Trust the listing only when it parses completely.
+			if detailed, parseErr := discovery.ParseDetailed(provider, result.Stdout); parseErr == nil && (len(detailed.Tests) > 0 || len(detailed.Issues) > 0) {
+				tolerated, toleratedListing, failed = detailed, true, false
+			}
+		}
+		if failed {
+			if ctx.Err() != nil {
+				for _, rest := range providers[idx:] {
+					retain(rest, "")
+				}
+				break
+			}
+			preserveProvider(provider, classifyDiscoveryFailure(provider, result, err, nil))
 			continue
 		}
 		var parsed []domain.TestCase
 		var parseErr error
-		if provider.Discover.Parser == "cargo-artifacts" {
-			parsed, parseErr = m.discoverCargoArtifacts(ctx, provider, cmd, result.Stdout)
-		} else {
+		switch {
+		case toleratedListing:
+			parsed = tolerated.Tests
+		case provider.Discover.Parser == "cargo-artifacts":
+			var supplementary []domain.DiscoveryIssue
+			parsed, supplementary, parseErr = m.discoverCargoArtifacts(ctx, provider, cmd, result.Stdout)
+			issues = append(issues, supplementary...)
+		default:
 			parsed, parseErr = discovery.Parse(provider, result.Stdout)
 		}
 		if parseErr != nil {
-			preserveProvider(provider, parseErr)
+			preserveProvider(provider, classifyDiscoveryFailure(provider, result, nil, parseErr))
 			continue
+		}
+		if isBuiltInVitestDiscovery(provider) {
+			var supplementary *domain.DiscoveryIssue
+			parsed, supplementary = m.supplementVitestSkipped(ctx, provider, cmd, parsed)
+			if supplementary != nil {
+				issues = append(issues, *supplementary)
+			}
 		}
 		if isBuiltInJestTarget(provider) && isBuiltInJestDiscovery(provider) {
 			parsed, parseErr = m.discoverJestProjects(ctx, provider, cmd, parsed)
 			if parseErr != nil {
-				preserveProvider(provider, parseErr)
+				preserveProvider(provider, classifyDiscoveryError(provider, parseErr))
 				continue
 			}
+			var supplementary *domain.DiscoveryIssue
+			parsed, supplementary = m.expandJestCases(ctx, provider, cmd, parsed)
+			if supplementary != nil {
+				issues = append(issues, *supplementary)
+			}
 		}
-		if checkDotNetAdapters {
+		// Packages that could not list keep their earlier tests, so a broken build
+		// in one package never erases what was known about it.
+		retainedForPackages := 0
+		for _, listIssue := range tolerated.Issues {
+			if listIssue.Kind != discovery.ListedWithFailure {
+				retainedForPackages += retain(provider, listIssue.Package)
+			}
+		}
+		listingIssues := issuesFromListing(provider, tolerated.Issues)
+		providerHadErrors := false
+		for i := range listingIssues {
+			if listingIssues[i].Severity == domain.IssueError {
+				providerHadErrors = true
+				listingIssues[i].Retained, retainedForPackages = retainedForPackages, 0
+			}
+		}
+		issues = append(issues, listingIssues...)
+		if providerHadErrors {
+			providerFailures++
+		}
+		if checkDotNetAdapters && len(parsed) > 0 {
 			onProgress(DiscoverProgress{Provider: provider, Current: current, Total: total, DiscoveredTotal: len(all) + len(parsed), ProviderTests: len(parsed), Phase: "scanning", Detail: "Checking .NET case identities…"})
 			alternate, runErr := m.runner.Run(ctx, alternateCmd, func(event runner.Event) {
 				if event.Type == runner.EventStdout || event.Type == runner.EventStderr {
@@ -491,13 +613,13 @@ func (m *Manager) DiscoverWithProgress(ctx context.Context, onProgress DiscoverP
 				}
 			}
 			if runErr != nil {
-				preserveProvider(provider, runErr)
+				preserveProvider(provider, classifyDiscoveryError(provider, runErr))
 				continue
 			}
 			if dotNetMixedAdapters(parsed) {
 				onProgress(DiscoverProgress{Provider: provider, Current: current, Total: total, DiscoveredTotal: len(all) + len(parsed), ProviderTests: len(parsed), Phase: "scanning", Detail: "Identifying .NET test projects…"})
 				if err := m.identifyDotNetProjects(ctx, provider, cmd, parsed); err != nil {
-					preserveProvider(provider, err)
+					preserveProvider(provider, classifyDiscoveryError(provider, err))
 					continue
 				}
 			}
@@ -511,7 +633,9 @@ func (m *Manager) DiscoverWithProgress(ctx context.Context, onProgress DiscoverP
 			}
 		}
 		all = append(all, parsed...)
-		providerSuccesses++
+		if !providerHadErrors || len(parsed) > 0 {
+			providerSuccesses++
+		}
 		if onProgress != nil {
 			onProgress(DiscoverProgress{
 				Provider:        provider,
@@ -559,15 +683,42 @@ func (m *Manager) DiscoverWithProgress(ctx context.Context, onProgress DiscoverP
 	if err != nil {
 		return all, err
 	}
-	if len(messages) > 0 {
-		return all, errors.New(strings.Join(messages, "; "))
+	var failures []domain.DiscoveryIssue
+	for _, issue := range issues {
+		if issue.Severity == domain.IssueError {
+			failures = append(failures, issue)
+		}
+	}
+	if len(failures) > 0 {
+		return all, &DiscoveryError{Summary: summariseIssues(failures, total), Issues: failures}
 	}
 	return all, nil
 }
 
 func (m *Manager) Snapshot(filter domain.Filter) (domain.Snapshot, error) {
+	return m.snapshot(filter, true)
+}
+
+// Overview is a Snapshot without the test list. A UI that already holds the
+// catalogue polls this, so a large project is not serialised and sorted again
+// every second.
+func (m *Manager) Overview() (domain.Snapshot, error) {
+	return m.snapshot(domain.Filter{}, false)
+}
+
+func (m *Manager) snapshot(filter domain.Filter, includeTests bool) (domain.Snapshot, error) {
 	m.mu.Lock()
-	tests := m.testsSliceLocked()
+	m.syncCatalogFromDiskLocked()
+	var tests []domain.TestCase
+	if includeTests {
+		tests = m.testsSliceLocked()
+	}
+	testCount := len(m.tests)
+	providerTestCounts := make(map[string]int)
+	for _, test := range m.tests {
+		providerTestCounts[test.ProviderID]++
+	}
+	revision := m.catalogRevision
 	current := cloneRunPtr(m.current)
 	queued := len(m.runQueue)
 	paused := m.paused
@@ -576,24 +727,40 @@ func (m *Manager) Snapshot(filter domain.Filter) (domain.Snapshot, error) {
 		discoveryState = "idle"
 	}
 	discoveryError := m.discoveryStatus.Warning
+	discoveryIssues := append([]domain.DiscoveryIssue(nil), m.discoveryStatus.Issues...)
 	m.mu.Unlock()
 
-	_, selected := filters.Apply(tests, filter)
+	var selected []domain.TestCase
+	if includeTests {
+		_, selected = filters.Apply(tests, filter)
+	}
 	recent, err := m.store.RecentRuns(8)
 	if err != nil {
 		return domain.Snapshot{}, err
 	}
 	active := make([]string, 0)
-	providerTestCounts := make(map[string]int)
-	for _, test := range tests {
-		providerTestCounts[test.ProviderID]++
-	}
 	for _, provider := range m.enabledProviders() {
-		if len(tests) == 0 || providerTestCounts[provider.ID] > 0 {
+		if testCount == 0 || providerTestCounts[provider.ID] > 0 {
 			active = append(active, provider.ID)
 		}
 	}
-	return domain.Snapshot{ProjectName: m.cfg.Name, ProviderCount: len(active), TestCount: len(tests), QueuedCount: queued, Paused: paused, DiscoveryState: discoveryState, DiscoveryError: discoveryError, Running: current, RecentRuns: recent, Tests: selected, ActiveProviderIDs: active, GeneratedAt: time.Now().UTC()}, nil
+	return domain.Snapshot{ProjectName: m.cfg.Name, ProviderCount: len(active), TestCount: testCount, CatalogRevision: revision, QueuedCount: queued, Paused: paused, DiscoveryState: discoveryState, DiscoveryError: discoveryError, DiscoveryIssues: discoveryIssues, Running: current, RecentRuns: recent, Tests: selected, ActiveProviderIDs: active, GeneratedAt: time.Now().UTC()}, nil
+}
+
+// TestStatuses returns the recorded result of every test that has one, with the
+// catalogue revision they belong to. Tests that have never run are left out.
+func (m *Manager) TestStatuses() (uint64, []domain.TestStatus) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.syncCatalogFromDiskLocked()
+	statuses := make([]domain.TestStatus, 0)
+	for id, test := range m.tests {
+		if test.LastStatus == "" || test.LastStatus == domain.StatusUnknown {
+			continue
+		}
+		statuses = append(statuses, domain.TestStatus{ID: id, LastStatus: test.LastStatus, LastDurationMillis: test.LastDurationMillis, LastRunID: test.LastRunID, LastFailure: test.LastFailure})
+	}
+	return m.catalogRevision, statuses
 }
 
 // Plan resolves a run request into executable items without enqueueing anything.
@@ -713,6 +880,13 @@ func (m *Manager) Diagnostics(runID string, maxBytes int64) (Diagnostics, error)
 		var decoded domain.Run
 		if json.Unmarshal(data, &decoded) == nil {
 			run = &decoded
+		}
+	}
+	// A run id that left no log and no record is a typo or a pruned run. Returning
+	// an empty success would read as "this run printed nothing".
+	if run == nil {
+		if _, statErr := os.Stat(path); errors.Is(statErr, os.ErrNotExist) {
+			return Diagnostics{}, fmt.Errorf("no diagnostics were recorded for run %s", runID)
 		}
 	}
 	return Diagnostics{Run: run, Log: logTail, Path: path}, nil
@@ -897,6 +1071,12 @@ func (m *Manager) executeItem(ctx context.Context, item domain.RunItem) (domain.
 	_ = os.MkdirAll(filepath.Dir(artifactPath), 0o755)
 	exactVitest := test != nil && isUnsafeBuiltInVitestTarget(provider)
 	exactJest := test != nil && isBuiltInJestTarget(provider)
+	exactPlaywright := test != nil && isBuiltInPlaywrightTarget(provider)
+	exactPytest := test != nil && isBuiltInPytestTarget(provider)
+	exactCargoDoc := isCargoDocTest(provider, test)
+	exactJUnit := test != nil && isJUnitSourceRunnable(provider)
+	exactCypress := test != nil && isCypressSpecRunnable(provider)
+	jestPreview := ""
 	var cmd domain.CommandSpec
 	var err error
 	if exactVitest {
@@ -914,13 +1094,43 @@ func (m *Manager) executeItem(ctx context.Context, item domain.RunItem) (domain.
 		if test.JestProject != "" {
 			cmd.Args = append(cmd.Args, "--selectProjects="+test.JestProject)
 		}
+		if test.JestTestName != "" {
+			// Select one test by name. The preview keeps the readable command; the
+			// launcher passes the pattern to Jest without a shell in between.
+			cmd.Args = append(cmd.Args, "--testNamePattern="+jestCasePattern(test.JestTestName))
+			jestPreview = runner.Preview(cmd)
+			if cmd, err = jestNodeCommand(cmd, cmd.Args[1:]); err != nil {
+				return domain.StatusFailed, err.Error()
+			}
+		}
+	}
+
+	var cypressOutput string
+	if exactCypress && isCypressCase(*test) {
+		// Cypress cannot select one test, so a generated support file makes every
+		// other test pending for this run.
+		if cmd, cypressOutput, err = prepareCypressSelection(cmd, *test, artifactPath+".d"); err != nil {
+			return domain.StatusFailed, err.Error()
+		}
+	}
+
+	if exactPlaywright {
+		// With several projects the same file:line is listed once per project, so
+		// the run must name the project or it would execute every copy.
+		if identity, ok := playwrightListIdentity(*test); ok && identity.project != "" {
+			cmd.Args = append(cmd.Args, "--project="+identity.project)
+		}
 	}
 
 	preview := runner.Preview(cmd)
 	if exactVitest {
 		preview = fmt.Sprintf("Vitest exact project %q file %q case %q", test.VitestProject, test.File, test.Selector)
 	}
+	if jestPreview != "" {
+		preview = jestPreview
+	}
 	_ = m.store.AppendLog(item.RunID, fmt.Sprintf("$ %s", preview))
+	runStarted := time.Now()
 	result, runErr := m.runner.Run(ctx, cmd, func(event runner.Event) {
 		switch event.Type {
 		case runner.EventStdout:
@@ -935,19 +1145,65 @@ func (m *Manager) executeItem(ctx context.Context, item domain.RunItem) (domain.
 	if provider.Results.Path != "" && provider.Results.Path != "{{artifact.path}}" {
 		formatPath = renderResultPath(provider.Results.Path, m.projectRoot, provider, artifactPath)
 	}
-	parsed, parseErr := results.Parse(provider.Results.Format, formatPath, result.Stdout)
+	var parsed []domain.TestResult
+	var parseErr error
+	if isJUnitSourceRunnable(provider) {
+		// Reports from earlier runs stay on disk; only this run's are evidence.
+		parsed, parseErr = results.ParseJUnitModules(filepath.Join(m.projectRoot, filepath.FromSlash(provider.Root)), provider.Results.Path, runStarted.Add(-2*time.Second))
+	} else {
+		parsed, parseErr = results.Parse(provider.Results.Format, formatPath, result.Stdout)
+	}
+	if cypressOutput != "" && parseErr == nil {
+		declared, pending := cypressSelectionOutcome(cypressOutput, *test)
+		switch {
+		case !declared:
+			_ = m.store.AppendLog(item.RunID, "NOTE the spec does not declare this test (renamed or removed); rediscover tests")
+		case pending && len(fileCaseResults(*test, cypressFullTitle(*test), parsed, cmd.WorkingDir)) == 0:
+			// Cypress never runs a pending test and its report omits it.
+			parsed = append(parsed, domain.TestResult{Name: cypressFullTitle(*test), FullName: cypressFullTitle(*test), File: test.Selector, Status: domain.StatusSkipped})
+		}
+	}
 	resultStatus := func() (bool, domain.Status) {
+		if exactJUnit {
+			return junitSelectedStatus(*test, parsed)
+		}
+		if exactCypress {
+			if isCypressCase(*test) {
+				status, _, _, ok := fileCaseOutcome(*test, cypressFullTitle(*test), parsed, cmd.WorkingDir)
+				return ok, status
+			}
+			return jestResultStatus(*test, parsed, cmd.WorkingDir)
+		}
 		if exactVitest {
 			return vitestResultStatus(*test, parsed)
 		}
 		if exactJest {
+			if test.JestTestName != "" {
+				return jestCaseResultStatus(*test, parsed, cmd.WorkingDir)
+			}
 			return jestResultStatus(*test, parsed, cmd.WorkingDir)
+		}
+		if exactPlaywright {
+			return playwrightResultStatus(*test, parsed)
+		}
+		if exactPytest {
+			return pytestResultStatus(*test, parsed)
+		}
+		if exactCargoDoc {
+			return cargoDocResultStatus(*test, parsed)
 		}
 		return selectedResultStatus(*test, parsed)
 	}
 	if parseErr != nil {
 		_ = m.store.AppendLog(item.RunID, "RESULT PARSE ERROR "+parseErr.Error())
 		parsed = nil
+	}
+	if exactCargoDoc {
+		// Neighbouring doc tests that matched the filter are not part of this
+		// item; a failure in one of them must not fail the selected test.
+		if own := cargoDocResults(*test, parsed); len(own) == 1 {
+			parsed = own
+		}
 	}
 	status, testStatus, message := domain.StatusPassed, domain.StatusPassed, ""
 	if runErr != nil || result.ExitCode != 0 {
@@ -968,7 +1224,7 @@ func (m *Manager) executeItem(ctx context.Context, item domain.RunItem) (domain.
 	} else if format := strings.ToLower(strings.TrimSpace(provider.Results.Format)); format != "" && format != "none" {
 		if len(parsed) == 0 {
 			status, testStatus, message = domain.StatusFailed, domain.StatusUnknown, "no test results were reported"
-		} else if format == "cargo-text" && test != nil && len(parsed) != 1 {
+		} else if format == "cargo-text" && test != nil && !exactCargoDoc && len(parsed) != 1 {
 			status, testStatus, message = domain.StatusFailed, domain.StatusUnknown, "Cargo reported more than one result for a selected test"
 		} else if inconclusiveResults(parsed) {
 			status, testStatus, message = domain.StatusFailed, domain.StatusUnknown, "one or more test results have an unknown outcome"
@@ -993,7 +1249,7 @@ func (m *Manager) executeItem(ctx context.Context, item domain.RunItem) (domain.
 	format := strings.ToLower(strings.TrimSpace(provider.Results.Format))
 	if test != nil && !result.TimedOut && (runErr != nil || result.ExitCode != 0) && format != "" && format != "none" {
 		testStatus = domain.StatusUnknown
-		if parseErr == nil && !inconclusiveResults(parsed) && (format != "cargo-text" || len(parsed) == 1) {
+		if parseErr == nil && !inconclusiveResults(parsed) && (format != "cargo-text" || exactCargoDoc || len(parsed) == 1) {
 			if matched, evidenceStatus := resultStatus(); matched {
 				testStatus = evidenceStatus
 			}
@@ -1103,7 +1359,95 @@ func (m *Manager) applyResults(runID string, provider domain.Provider, selected 
 		m.current.Passed, m.current.Failed, m.current.Skipped = m.itemPassedBase, m.itemFailedBase, m.itemSkippedBase
 		m.streamedTests = make(map[string]domain.Status)
 	}
-	if selected == nil {
+	if selected == nil && (isBuiltInJestTarget(provider) || isCypressSpecRunnable(provider)) {
+		// Jest and Cypress entries are files; settle each from the results that name it.
+		workingDir := filepath.Join(m.projectRoot, filepath.FromSlash(provider.Root))
+		for id, test := range m.tests {
+			if test.ProviderID != provider.ID {
+				continue
+			}
+			var status domain.Status
+			var message string
+			var duration int64
+			var ok bool
+			switch {
+			case test.JestTestName != "":
+				status, message, duration, ok = jestCaseOutcome(test, parsed, workingDir)
+			case isCypressCase(test):
+				status, message, duration, ok = cypressCaseOutcome(test, parsed, workingDir)
+			default:
+				status, message, duration, ok = jestFileOutcome(test, parsed, workingDir)
+			}
+			if !ok {
+				continue
+			}
+			test.LastStatus = status
+			test.LastFailure = trimForSummary(message)
+			test.LastDurationMillis = duration
+			test.LastRunID = runID
+			m.tests[id] = test
+			changed = append(changed, test)
+		}
+	}
+	if selected == nil && isPlaywrightRunnable(provider) {
+		catalogued := make([]domain.TestCase, 0)
+		for _, test := range m.tests {
+			if test.ProviderID == provider.ID {
+				catalogued = append(catalogued, test)
+			}
+		}
+		for id, outcome := range playwrightOutcomes(catalogued, parsed) {
+			test := m.tests[id]
+			test.LastStatus = outcome.status
+			test.LastFailure = trimForSummary(outcome.message)
+			test.LastDurationMillis = outcome.duration
+			test.LastRunID = runID
+			m.tests[id] = test
+			changed = append(changed, test)
+		}
+	}
+	if selected == nil && isPytestRunnable(provider) {
+		catalogued := make([]domain.TestCase, 0)
+		for _, test := range m.tests {
+			if test.ProviderID == provider.ID {
+				catalogued = append(catalogued, test)
+			}
+		}
+		for id, outcome := range pytestOutcomes(catalogued, parsed) {
+			test := m.tests[id]
+			test.LastStatus = outcome.status
+			test.LastFailure = trimForSummary(outcome.message)
+			test.LastDurationMillis = outcome.duration
+			test.LastRunID = runID
+			m.tests[id] = test
+			changed = append(changed, test)
+		}
+	}
+	if selected == nil && isJUnitSourceRunnable(provider) {
+		catalogued := make([]domain.TestCase, 0)
+		for _, test := range m.tests {
+			if test.ProviderID == provider.ID {
+				catalogued = append(catalogued, test)
+			}
+		}
+		outcomes, unmatched := junitOutcomes(catalogued, parsed)
+		for id, outcome := range outcomes {
+			test := m.tests[id]
+			test.LastStatus = outcome.status
+			test.LastFailure = trimForSummary(outcome.message)
+			test.LastDurationMillis = outcome.duration
+			test.LastRunID = runID
+			m.tests[id] = test
+			changed = append(changed, test)
+		}
+		if len(unmatched) > 0 {
+			// Say so rather than count them silently: these tests ran, but the
+			// source scan did not list them.
+			example := unmatched[0].FullName
+			_ = m.store.AppendLog(runID, fmt.Sprintf("NOTE %d reported test result(s) match no listed test, for example %s. They are not in the catalog.", len(unmatched), example))
+		}
+	}
+	if selected == nil && !isBuiltInJestTarget(provider) && !isPlaywrightRunnable(provider) && !isPytestRunnable(provider) && !isJUnitSourceRunnable(provider) && !isCypressSpecRunnable(provider) {
 		for _, parsedResult := range parsed {
 			ids := m.matchTestCandidatesLocked(provider.ID, parsedResult)
 			for _, id := range ids {
@@ -1409,7 +1753,7 @@ func (m *Manager) buildRunItems(request RunRequest) ([]domain.RunItem, error) {
 			if spec.IsZero() {
 				return nil, fmt.Errorf("provider %q has no targeted test command", provider.ID)
 			}
-			if providerOnly && isBuiltInJestTarget(provider) {
+			if providerOnly && (isBuiltInJestTarget(provider) || isPlaywrightRunnable(provider) || isPytestRunnable(provider) || isJUnitSourceRunnable(provider) || isCypressSpecRunnable(provider)) {
 				if !wideQueued[provider.ID] {
 					appendProvider(provider)
 					wideQueued[provider.ID] = true
@@ -1608,6 +1952,7 @@ func (m *Manager) syncCatalogFromDiskLocked() {
 	if err != nil {
 		return
 	}
+	m.catalogRevision++
 	m.tests = make(map[string]domain.TestCase, len(catalog))
 	for _, test := range catalog {
 		m.tests[test.ID] = test
@@ -1870,4 +2215,11 @@ func (m *Manager) RerunFailed(ctx context.Context, runID string) (domain.Run, *d
 		return domain.Run{}, targetRun, err
 	}
 	return run, targetRun, nil
+}
+
+// retryAfterTimeout reports whether a discovery command should run once more.
+// Only a timeout qualifies, and never after the caller cancelled. A non-zero
+// exit is usually deterministic, so retrying it would only double the wait.
+func retryAfterTimeout(timedOut bool, ctxErr error) bool {
+	return timedOut && ctxErr == nil
 }

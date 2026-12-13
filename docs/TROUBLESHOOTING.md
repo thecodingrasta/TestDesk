@@ -24,7 +24,19 @@ When using `testdesk-cli mcp`, keep `testdesk-cli` alongside the desktop executa
 
 Check provider commands in `testdesk.json` and run **Refresh Discovery** after upgrading TestDesk. If the Projects screen reports **missing config** or **corrupt config**, use **Regenerate Configuration**. Missing files are recreated from provider detection; corrupt files require confirmation and are saved as `testdesk.json.corrupt-<timestamp>.bak` before replacement. An inaccessible directory or permission error is reported without writing.
 
-Always prefer catalog IDs over bare names when running single cases. Missing, malformed, or ambiguous result reports never produce a passing outcome; TestDesk keeps unmatched items as `unknown`. See [provider limits](PROVIDERS.md).
+When discovery finds a problem it is classified and grouped, with the provider, a hint and the tool's own output, and saved in `.testdesk/discovery.json`. `testdesk_discover` over MCP and `testdesk-cli discover` print the same issues. Common causes:
+
+- **Go reports a warning but lists tests.** A package's `TestMain` exited non-zero in list mode. Its tests that were listed are kept. Fix the gate (often a missing environment variable) to clear the warning.
+- **.NET fails with `0x8000809b`.** The `dotnet` on `PATH` has runtimes but no SDK. TestDesk looks for an SDK in `DOTNET_ROOT` and the standard install locations. If none exists, install an SDK that matches `global.json`.
+- **Providers you do not recognise.** Configurations created by earlier versions can contain providers for generated folders. Use **Regenerate Configuration** on the Projects screen, or remove them from `testdesk.json`.
+- **Jest lists a file as one entry.** Jest could not load that file in its listing run (a syntax error, a missing module), so it keeps one whole-file entry and the discovery warning says so. Run `jest --json --testNamePattern="(?!)"` in the project to see why.
+- **A Vitest `it.skip` test is missing.** Listing skipped tests needs Vitest 4. With an older version only the tests `vitest list` returns appear.
+- **A Maven or Gradle test is missing.** TestDesk reads the Java sources, so it cannot see Kotlin or TestNG tests, tests inherited from a library class, or classes Surefire's name filter or a custom `<includes>` excludes. The discovery banner lists what the scan could not see.
+- **A Gradle parameterized test stays `unknown` after running everything.** Gradle names an invocation by its display name only, so a class with several parameterized, repeated or dynamic methods cannot be attributed. Run the method on its own.
+- **A Cypress spec is one entry.** The listing run could not load that spec (a syntax error, a missing module), or the support file could not be determined, so the spec keeps one whole-spec entry and the discovery warning says why. Run `cypress run` in the project to see the error.
+- **A Cypress test is missing or stale.** Tests are listed by loading each spec once, so a test whose title is computed from data that is not available at load time can differ from a real run. Refresh discovery after changing specs.
+
+Always prefer catalog IDs over bare names when running single cases. Missing, malformed, or ambiguous result reports never produce a passing outcome; TestDesk keeps unmatched items as `unknown`. What each provider can and cannot list is in the [provider reference](PROVIDERS.md).
 
 On Windows, npm-based runners execute through `cmd.exe`, which silently truncates or drops `PATH` entries if the total environment `PATH` exceeds 8,191 characters. If installed JS tools fail with `"is not recognized"`, launch TestDesk from a fresh shell with a shorter `PATH`.
 
@@ -54,4 +66,4 @@ Open the **Recent Runs** tab in the manager, click a failing run to view its sav
 
 ## Report a problem cleanly
 
-Include your TestDesk version (`testdesk --version`), OS and CPU architecture, test runner version, affected project/provider, minimal reproduction steps, and bounded diagnostics with credentials and private paths removed. See [Support](../SUPPORT.md).
+Include your TestDesk version (`testdesk version`, or `testdesk-cli version`), OS and CPU architecture, test runner version, affected project/provider, minimal reproduction steps, and bounded diagnostics with credentials and private paths removed. See [Support](../SUPPORT.md).

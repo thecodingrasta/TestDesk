@@ -60,6 +60,17 @@ func RenderCommand(spec domain.CommandSpec, data TemplateData) (domain.CommandSp
 	if data.Provider.Kind == domain.ProviderGo && data.Test != nil && strings.HasPrefix(data.Test.Name, "Benchmark") && isBuiltInGoTarget(spec) {
 		rendered.Args = []string{"test", data.Test.GoPackage, "-run", "^$", "-bench", "^" + regexp.QuoteMeta(data.Test.Selector) + "$", "-json"}
 	}
+	if data.Provider.Kind == domain.ProviderCargo && data.Test != nil && data.Test.CargoTargetKind == "doc" && isBuiltInCargoTarget(spec) {
+		// rustdoc splits its test arguments on whitespace, so a doc test cannot be
+		// named exactly (--exact never matches, and a multi-word name becomes a
+		// list of unrelated filters). Select with one whitespace-free token and let
+		// the caller pick the exact result from what ran.
+		filter := CargoDocFilter(data.Test.Selector)
+		if filter == "" || data.Test.CargoPackage == "" {
+			return spec, fmt.Errorf("Cargo doc test identity is incomplete; rediscover tests before selecting it")
+		}
+		rendered.Args = []string{"test", "--package", data.Test.CargoPackage, "--doc", "--", filter}
+	}
 	if data.Provider.Kind == domain.ProviderDotNet && isBuiltInDotNetRun(spec) {
 		if data.Test != nil && data.Test.DotNetProject != "" {
 			rendered.Args[1] = canonicalDotNetProject(data.Test.DotNetProject)
@@ -106,11 +117,66 @@ func CargoTargetArgs(pkg, kind, name string) ([]string, error) {
 	switch kind {
 	case "lib":
 		return []string{"--package", pkg, "--lib"}, nil
+	case "doc":
+		return []string{"--package", pkg, "--doc"}, nil
 	case "bin", "test", "example", "bench":
 		return []string{"--package", pkg, "--" + kind, name}, nil
 	default:
 		return nil, fmt.Errorf("unsupported Cargo test target kind %q", kind)
 	}
+}
+
+func isBuiltInCargoTarget(spec domain.CommandSpec) bool {
+	if strings.TrimSuffix(strings.ToLower(filepath.Base(spec.Exe)), ".exe") != "cargo" || len(spec.Args) != 5 {
+		return false
+	}
+	return spec.Args[0] == "test" && spec.Args[1] == "{{test.cargoTarget}}" && spec.Args[2] == "{{test.selector}}" && spec.Args[3] == "--" && spec.Args[4] == "--exact"
+}
+
+// CargoDocFilter returns the whitespace-free fragment of a doc test's name that
+// narrows a doc-test run the most. The name has the form
+// "src/lib.rs - item::path (line 12)". The item path is preferred, and its
+// longest whitespace-free piece is used when it contains spaces (as in
+// "<impl Trait for Foo>::go"); crate-level docs have no item, so the file path
+// is used instead. The result is a substring filter, never an exact name.
+func CargoDocFilter(name string) string {
+	file, rest, hasItem := strings.Cut(name, " - ")
+	if !hasItem {
+		file, rest = "", name
+	}
+	if index := strings.LastIndex(rest, " (line "); index >= 0 {
+		rest = rest[:index]
+	} else if strings.HasPrefix(rest, "(line ") {
+		rest = ""
+	}
+	if token := longestUsableField(rest); token != "" {
+		return token
+	}
+	return longestUsableField(file)
+}
+
+func longestUsableField(text string) string {
+	best := ""
+	for _, field := range strings.Fields(text) {
+		if field == "-" || field == "(line" || strings.HasPrefix(field, "-") || (strings.HasSuffix(field, ")") && isDigits(strings.TrimSuffix(field, ")"))) {
+			continue
+		}
+		if len(field) > len(best) {
+			best = field
+		}
+	}
+	return best
+}
+func isDigits(text string) bool {
+	if text == "" {
+		return false
+	}
+	for _, r := range text {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func isBuiltInGoTarget(spec domain.CommandSpec) bool {
@@ -238,6 +304,11 @@ func render(value string, data TemplateData) string {
 				return ""
 			}
 			return data.Test.Selector
+		case "test.buildModule":
+			if data.Test == nil || data.Test.BuildModule == "" {
+				return "."
+			}
+			return data.Test.BuildModule
 		case "test.goPackage":
 			if data.Test == nil {
 				return ""

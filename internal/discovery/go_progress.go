@@ -2,7 +2,6 @@ package discovery
 
 import (
 	"encoding/json"
-	"go/token"
 	"strings"
 )
 
@@ -31,7 +30,7 @@ func (p *GoJSONProgress) Push(raw string) []string {
 			break
 		}
 		name := strings.TrimSpace(line)
-		if token.IsIdentifier(name) && (strings.HasPrefix(name, "Test") || strings.HasPrefix(name, "Example") || strings.HasPrefix(name, "Fuzz") || strings.HasPrefix(name, "Benchmark")) {
+		if isGoTestName(name) {
 			names = append(names, name)
 		}
 		text = rest

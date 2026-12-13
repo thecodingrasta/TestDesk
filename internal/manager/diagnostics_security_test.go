@@ -43,3 +43,21 @@ func TestDiagnosticsRejectsRunPathTraversal(t *testing.T) {
 		t.Fatalf("valid diagnostics: %+v, %v", diag, err)
 	}
 }
+
+// A mistyped or pruned run id must not look like a run that printed nothing.
+func TestDiagnosticsForAnUnknownRunIsAnErrorNotAnEmptySuccess(t *testing.T) {
+	mgr, err := manager.NewFromProject(copySampleProject(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diag, err := mgr.Diagnostics("never-ran", 4096); err == nil || !strings.Contains(err.Error(), "never-ran") {
+		t.Fatalf("unknown run: %+v, %v", diag, err)
+	}
+	// A run that has started but has not logged anything yet is still a real run.
+	if err := mgr.Store().AppendLog("just-started", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.Diagnostics("just-started", 4096); err != nil {
+		t.Fatalf("a run with an empty log exists: %v", err)
+	}
+}

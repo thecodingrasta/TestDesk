@@ -25,6 +25,7 @@ func (m *Manager) updateCatalogResultsLocked(changes []domain.TestCase) error {
 }
 
 func (m *Manager) setCatalogLocked(tests []domain.TestCase) {
+	m.catalogRevision++
 	m.tests = make(map[string]domain.TestCase, len(tests))
 	for _, test := range tests {
 		m.tests[test.ID] = test

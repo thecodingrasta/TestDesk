@@ -46,6 +46,44 @@ func (s *Store) CatalogPath() string { return filepath.Join(s.root, "catalog.jso
 func (s *Store) HistoryPath() string { return filepath.Join(s.root, "history.jsonl") }
 func (s *Store) RunsDir() string     { return filepath.Join(s.root, "runs") }
 
+// DiscoveryPath holds the outcome of the most recent discovery so a restart can
+// still explain why a catalog is empty or partial.
+func (s *Store) DiscoveryPath() string { return filepath.Join(s.root, "discovery.json") }
+
+// SaveDiscovery atomically replaces the persisted discovery outcome.
+func (s *Store) SaveDiscovery(data []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := os.MkdirAll(s.root, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(s.root, ".discovery-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpPath, s.DiscoveryPath())
+}
+
+// LoadDiscovery returns the persisted outcome, or nil when none was saved.
+func (s *Store) LoadDiscovery() ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	data, err := os.ReadFile(s.DiscoveryPath())
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	return data, err
+}
+
 func (s *Store) CatalogModTime() (time.Time, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

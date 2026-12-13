@@ -1,0 +1,13 @@
+{
+  "name": "rust-cargo",
+  "kind": "cargo-test",
+  "requires": ["cargo"],
+  "setup": [],
+  "providers": 1,
+  "discovered": 54,
+  "passed": 50,
+  "failed": 3,
+  "skipped": 1,
+  "unknown": 0,
+  "notes": "Measured with cargo: cargo test -- --list prints 54 entries (48 unit incl. nested modules and a macro group of 40, 2 + 2 integration, 2 doc tests) and a full run gives 50 passed, 3 failed, 1 ignored. TestDesk lists unit and integration tests from compiled test artifacts and doc tests with cargo test --doc -- --list. A doc test is selected by a whitespace-free fragment of its name, because rustdoc splits its arguments on whitespace and --exact therefore never matches one; the result is then picked by its exact name."
+}

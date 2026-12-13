@@ -22,13 +22,23 @@ import (
 	"github.com/thecodingrasta/testdesk/internal/mcpbridge"
 )
 
-const version = "1.42.0"
+const version = "1.46.0"
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return
+		}
 		fmt.Fprintln(os.Stderr, "testdesk:", err)
 		os.Exit(1)
 	}
+}
+
+// newFlagSet returns a command's flags. Parse errors are returned rather than
+// ending the process, so they exit through main like every other failure and the
+// commands can be tested; -h still prints the usage and exits successfully.
+func newFlagSet(name string) *flag.FlagSet {
+	return flag.NewFlagSet(name, flag.ContinueOnError)
 }
 
 func run(args []string) error {
@@ -71,7 +81,7 @@ func run(args []string) error {
 }
 
 func initCmd(args []string) error {
-	fs := flag.NewFlagSet("init", flag.ExitOnError)
+	fs := newFlagSet("init")
 	project := fs.String("project", ".", "project root")
 	force := fs.Bool("force", false, "overwrite existing config")
 	if err := fs.Parse(args); err != nil {
@@ -90,7 +100,7 @@ func initCmd(args []string) error {
 }
 
 func doctorCmd(args []string) error {
-	fs := flag.NewFlagSet("doctor", flag.ExitOnError)
+	fs := newFlagSet("doctor")
 	project := fs.String("project", ".", "project root")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -119,7 +129,7 @@ func doctorCmd(args []string) error {
 }
 
 func discoverCmd(args []string) error {
-	fs := flag.NewFlagSet("discover", flag.ExitOnError)
+	fs := newFlagSet("discover")
 	project := fs.String("project", ".", "project root")
 	jsonOut := fs.Bool("json", false, "print JSON")
 	if err := fs.Parse(args); err != nil {
@@ -139,15 +149,22 @@ func discoverCmd(args []string) error {
 		return discoverErr
 	}
 	fmt.Printf("discovered %d test(s)\n", len(tests))
-	if discoverErr != nil {
-		fmt.Println("warning:", discoverErr)
-		return discoverErr
+	status := mgr.DiscoveryStatus()
+	if status.Warning != "" {
+		fmt.Println("warning:", status.Warning)
+		for _, issue := range status.Issues {
+			fmt.Printf("  - [%s] %s: %s", issue.Severity, issue.ProviderID, issue.Summary)
+			if issue.Hint != "" {
+				fmt.Printf(" (%s)", issue.Hint)
+			}
+			fmt.Println()
+		}
 	}
-	return nil
+	return discoverErr
 }
 
 func listCmd(args []string) error {
-	fs := flag.NewFlagSet("list", flag.ExitOnError)
+	fs := newFlagSet("list")
 	project := fs.String("project", ".", "project root")
 	provider := fs.String("provider", "", "provider id")
 	layer := fs.String("layer", "", "layer filter")
@@ -177,7 +194,7 @@ func listCmd(args []string) error {
 }
 
 func runCmd(args []string) error {
-	fs := flag.NewFlagSet("run", flag.ExitOnError)
+	fs := newFlagSet("run")
 	project := fs.String("project", ".", "project root")
 	testIDs := fs.String("tests", "", "comma separated test ids")
 	providers := fs.String("providers", "", "comma separated provider ids")
@@ -226,7 +243,7 @@ func runCmd(args []string) error {
 }
 
 func statusCmd(args []string) error {
-	fs := flag.NewFlagSet("status", flag.ExitOnError)
+	fs := newFlagSet("status")
 	project := fs.String("project", ".", "project root")
 	includeTests := fs.Bool("tests", false, "include test page")
 	jsonOut := fs.Bool("json", false, "print JSON")
@@ -252,7 +269,7 @@ func statusCmd(args []string) error {
 }
 
 func controlCmd(args []string) error {
-	fs := flag.NewFlagSet("control", flag.ExitOnError)
+	fs := newFlagSet("control")
 	project := fs.String("project", ".", "project root")
 	action := fs.String("action", "", "stop|kill|skip|pause|resume")
 	if err := fs.Parse(args); err != nil {
@@ -270,7 +287,7 @@ func controlCmd(args []string) error {
 }
 
 func diagnosticsCmd(args []string) error {
-	fs := flag.NewFlagSet("diagnostics", flag.ExitOnError)
+	fs := newFlagSet("diagnostics")
 	project := fs.String("project", ".", "project root")
 	runID := fs.String("run", "", "run id (defaults to active run)")
 	maxBytes := fs.Int64("max-bytes", 4096, "maximum log bytes to return")
@@ -294,7 +311,7 @@ func diagnosticsCmd(args []string) error {
 }
 
 func mcpCmd(args []string) error {
-	fs := flag.NewFlagSet("mcp", flag.ExitOnError)
+	fs := newFlagSet("mcp")
 	project := fs.String("project", "", "project root (optional; when omitted, TestDesk serves all registered projects)")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -305,7 +322,7 @@ func mcpCmd(args []string) error {
 }
 
 func mcpTargetsCmd(args []string) error {
-	fs := flag.NewFlagSet("mcp-targets", flag.ExitOnError)
+	fs := newFlagSet("mcp-targets")
 	project := fs.String("project", ".", "project root")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -335,7 +352,7 @@ func mcpTargetsCmd(args []string) error {
 }
 
 func mcpInstallCmd(args []string) error {
-	fs := flag.NewFlagSet("mcp-install", flag.ExitOnError)
+	fs := newFlagSet("mcp-install")
 	project := fs.String("project", ".", "project root")
 	target := fs.String("target", "", "codex|claude-code|antigravity|cursor|windsurf|cline|vscode|opencode")
 	if err := fs.Parse(args); err != nil {
@@ -358,7 +375,7 @@ func mcpInstallCmd(args []string) error {
 }
 
 func mcpSmokeCmd(args []string) error {
-	fs := flag.NewFlagSet("mcp-smoke", flag.ExitOnError)
+	fs := newFlagSet("mcp-smoke")
 	project := fs.String("project", ".", "project root")
 	if err := fs.Parse(args); err != nil {
 		return err

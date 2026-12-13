@@ -1,0 +1,13 @@
+{
+  "name": "dotnet-mixed",
+  "kind": "dotnet",
+  "requires": ["dotnet"],
+  "setup": [],
+  "providers": 2,
+  "discovered": 30,
+  "passed": 25,
+  "failed": 3,
+  "skipped": 2,
+  "unknown": 0,
+  "notes": "Measured with the dotnet CLI: Unit.Tests lists 22 (xunit: 5 facts, 4 + 4 + 1 + 3 theory rows including invisible U+200B and U+FEFF characters, 2 DisplayName rows, a second class, two closed generic classes) and runs 19 pass / 2 fail / 1 skip. Legacy.Nunit lists 8 (NUnit short names without a namespace) and runs 6 / 1 / 1. SmokeApp is an exe under tests/ with no test framework and must not become a provider. Free-text theory arguments contain 'error:', 'warning:', '->', '.dll', quotes and brackets and must all stay tests."
+}

@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"flag"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -21,9 +22,16 @@ const canonicalSkillsDir = "agent-distribution/testdesk/plugin/skills"
 func main() {
 	check := flag.Bool("check", false, "check without writing files")
 	flag.Parse()
+	os.Exit(run(*check, os.Stderr))
+}
+
+// run synchronises (or, with check, verifies) the generated agent assets in the
+// working directory, which must be the repository root. It returns the process
+// exit code and reports every problem on stderr.
+func run(check bool, stderr io.Writer) int {
 	if _, err := os.Stat("go.mod"); err != nil {
-		fmt.Fprintln(os.Stderr, "run from the repository root")
-		os.Exit(1)
+		fmt.Fprintln(stderr, "run from the repository root")
+		return 1
 	}
 	expected := map[string][]byte{
 		"AGENTS.md":                       norm(agents.AgentsInstructionBlock),
@@ -50,12 +58,12 @@ func main() {
 		return nil
 	})
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "read canonical skills:", err)
-		os.Exit(1)
+		fmt.Fprintln(stderr, "read canonical skills:", err)
+		return 1
 	}
 	if len(canonical) == 0 {
-		fmt.Fprintln(os.Stderr, "canonical skills tree is empty:", canonicalSkillsDir)
-		os.Exit(1)
+		fmt.Fprintln(stderr, "canonical skills tree is empty:", canonicalSkillsDir)
+		return 1
 	}
 
 	skillRoots := []string{
@@ -78,8 +86,8 @@ func main() {
 	for _, notice := range []string{"LICENSE"} {
 		body, readErr := os.ReadFile(notice)
 		if readErr != nil {
-			fmt.Fprintln(os.Stderr, "read notice", notice+":", readErr)
-			os.Exit(1)
+			fmt.Fprintln(stderr, "read notice", notice+":", readErr)
+			return 1
 		}
 		for _, source := range []string{
 			"agent-distribution/testdesk/plugin",
@@ -91,6 +99,7 @@ func main() {
 	}
 
 	// Ensure no stale extra files linger inside synchronized skill trees.
+	stale := false
 	for _, tree := range append(append([]string{}, skillRoots...), ".gemini/skills/testdesk") {
 		if _, statErr := os.Stat(tree); statErr != nil {
 			continue
@@ -101,14 +110,18 @@ func main() {
 			}
 			posix := filepath.ToSlash(path)
 			if _, ok := expected[posix]; !ok {
-				if *check {
-					fmt.Fprintln(os.Stderr, "unexpected stale agent asset:", posix)
-					os.Exit(1)
+				if check {
+					fmt.Fprintln(stderr, "unexpected stale agent asset:", posix)
+					stale = true
+					return nil
 				}
 				_ = os.Remove(path)
 			}
 			return nil
 		})
+	}
+	if stale {
+		return 1
 	}
 
 	paths := make([]string, 0, len(expected))
@@ -120,26 +133,27 @@ func main() {
 	failed := false
 	for _, name := range paths {
 		want := expected[name]
-		if *check {
+		if check {
 			actual, readErr := os.ReadFile(name)
 			if readErr != nil || !bytes.Equal(actual, want) {
-				fmt.Fprintln(os.Stderr, "outdated agent asset:", name)
+				fmt.Fprintln(stderr, "outdated agent asset:", name)
 				failed = true
 			}
 			continue
 		}
 		if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
+			fmt.Fprintln(stderr, err)
+			return 1
 		}
 		if err := os.WriteFile(name, want, 0o644); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
+			fmt.Fprintln(stderr, err)
+			return 1
 		}
 	}
 	if failed {
-		os.Exit(1)
+		return 1
 	}
+	return 0
 }
 
 func norm(s string) []byte {

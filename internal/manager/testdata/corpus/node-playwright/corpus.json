@@ -1,0 +1,13 @@
+{
+  "name": "node-playwright",
+  "kind": "playwright",
+  "requires": ["node", "npm"],
+  "setup": [["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"]],
+  "providers": 1,
+  "discovered": 138,
+  "passed": 134,
+  "failed": 2,
+  "skipped": 2,
+  "unknown": 0,
+  "notes": "Measured with playwright itself: `playwright test --list` prints 138 entries (69 tests in 2 projects, alpha and beta, so each is listed twice) and a full run reports expected=134 unexpected=2 skipped=2."
+}

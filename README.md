@@ -11,6 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/thecodingrasta/TestDesk/actions/workflows/ci.yml"><img alt="Native validation" src="https://github.com/thecodingrasta/TestDesk/actions/workflows/ci.yml/badge.svg"></a>
+<a href="https://github.com/thecodingrasta/TestDesk/actions/workflows/coverage.yml"><img alt="Test coverage" src="https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fthecodingrasta%2FTestDesk%2Fbadges%2Fcoverage.json"></a>
   <a href="https://github.com/thecodingrasta/TestDesk/releases"><img alt="Releases" src="https://img.shields.io/github/v/release/thecodingrasta/TestDesk?include_prereleases"></a>
   <a href="LICENSE"><img alt="Licence: GPL-3.0" src="https://img.shields.io/badge/licence-GPL--3.0-blue.svg"></a>
 </p>
@@ -18,6 +19,27 @@
 Long test runs are hard to follow when output scrolls off screen or when an AI agent runs checks in the background. TestDesk gives every project its own discovery catalog, run queue, live output viewer, and failure history. You can keep the full manager open while working, or opt to have a compact floating controller appear whenever tests are active.
 
 TestDesk runs the test tools already installed on your machine (Go, .NET, Vitest, Jest, Cargo, Playwright, pytest, Maven, Gradle, and Cypress). It does not install compilers or language runtimes for you. Read the [changelog](CHANGELOG.md), [release checks](docs/RELEASING.md), and [security policy](SECURITY.md) before using it on sensitive repositories.
+
+---
+
+## What makes it different
+
+TestDesk is built to show what your test tools report and nothing else. A count it cannot back up, a green it did not measure and a run it cannot attribute to a test are all treated as bugs.
+
+- **Every test, counted truthfully.** For each tool, TestDesk lists what the tool itself lists. The repository holds [ten real projects](docs/PROVIDERS.md#discovery-accuracy) (Go, .NET, Jest, Vitest, Playwright, pytest, Cargo, Maven, Gradle and Cypress) whose expected counts were taken from each tool's own tooling. CI discovers and runs all of them and fails on a single test too many or too few. A test the report does not mention stays `unknown`. It never turns green by omission.
+- **Discovery for tools that cannot list their tests.** Several runners have no listing mode, so TestDesk found a reliable way for each one, and states the limit of each:
+  - **Jest** is run once with a test-name pattern that matches nothing, so every file is loaded and every test is registered, but no test runs.
+  - **Vitest** adds `it.skip` and `it.todo` tests, which `vitest list` leaves out, through its own collection API.
+  - **Cypress** is loaded for real with a generated support file that marks every test pending, so no project code runs and tests built in loops or with computed titles are still found.
+  - **Cargo** lists doc tests as well as unit and integration tests, and selects a doc test by a fragment of its name because rustdoc cannot match one exactly.
+  - **Maven and Gradle** are read from the Java test sources, following `extends` and `implements`, so inherited tests are listed under the class that runs them.
+  - **.NET** tells apart xUnit and NUnit cases, including parameterized ones, in mixed solutions and multi-target projects.
+  - **Go** keeps the tests of a package whose `TestMain` exits non-zero, and shows the package as a warning rather than dropping it.
+- **Exact selection, with proof it ran.** One test, one file, one provider or everything. A command that exits 0 does not count as a pass. A selected run needs result evidence for that test.
+- **Any other tool.** A provider in `testdesk.json` is a discovery command, a parser, a run command and a result format. Anything that can print test names and report results can be added without changing TestDesk. See [custom providers](docs/PROVIDERS.md#provider-configuration-schema).
+- **Built for agents.** A local MCP server with 24 tools (no network listener), bounded diagnostics (32 KiB by default, 4 KiB on request), lean skills that load on demand, and one-click setup for Claude, Codex, Antigravity and Cursor, VS Code, OpenCode and Windsurf.
+
+Each claim above names a test or a document that checks it. Where something is not verified, such as a framework version or an operating system, the [provider reference](docs/PROVIDERS.md) and [release checks](docs/RELEASING.md) say so.
 
 ---
 
@@ -259,7 +281,13 @@ Report suspected security issues privately following [SECURITY.md](SECURITY.md).
 
 ## Contribute
 
-Bug reports, new provider tests, doc fixes, and real-device platform reports are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) for local validation scripts and contribution guidelines.
+TestDesk is a young project and the most valuable help is the kind that makes it truthful for more people:
+
+- **Teach it a test tool.** Rust, .NET, Java, JavaScript, Python and Go are covered. Ruby (RSpec, Minitest), PHP (PHPUnit, Pest), Kotlin, Swift, Dart, Elixir, C and C++ (CTest, GoogleTest), and TestNG have no built-in support, and a custom provider can already run any of them. [Adding support for a tool](CONTRIBUTING.md#add-support-for-a-test-tool) walks through the discovery, selection and result checks a provider needs.
+- **Try it on a Mac or another Linux desktop.** Nobody on the project owns a Mac. [Compatibility reports](https://github.com/thecodingrasta/TestDesk/issues/new?template=compatibility_report.yml) of what worked are as useful as bug reports.
+- **Bring a project that breaks it.** A repository where the count is wrong, a test cannot be selected, or a result is attributed to the wrong test is the best bug report there is.
+
+Bug reports, provider tests, doc fixes and platform reports are all welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) for local validation scripts and guidelines.
 
 ## Licence
 

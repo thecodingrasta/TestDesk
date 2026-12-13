@@ -1,0 +1,13 @@
+{
+  "name": "node-cypress",
+  "kind": "cypress",
+  "requires": ["node", "npm"],
+  "setup": [["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], ["npx", "cypress", "install"]],
+  "providers": 1,
+  "discovered": 10,
+  "passed": 7,
+  "failed": 1,
+  "skipped": 2,
+  "unknown": 0,
+  "notes": "Measured with cypress run: 3 spec files hold 10 tests (7 passing, 1 failing, 2 pending). Cypress can list tests only by loading each spec, so TestDesk runs it once with a generated support file that makes every test pending: each spec registers its tests and runs none. That finds the 2 tests generated in a loop and the pending ones that reading the source cannot know. One test runs by making every other test pending. Cypress omits pending tests from its reports, so a pending test is settled from what its spec declares."
+}

@@ -56,6 +56,6 @@ For a workspace needing updated built-in detection, `testdesk_project_configure`
 
 ## Diagnostics and controls
 
-`testdesk_diagnostics` defaults to 32,768 bytes and enforces a 512,000-byte ceiling per call. `runId` must be a single local path component. `pause` holds future queue items without suspending running subprocesses; `stop` and `kill` share the manager cancellation path and cancel active plus queued runs cleanly.
+`testdesk_diagnostics` defaults to 32,768 bytes and enforces a 512,000-byte ceiling per call. `runId` must be a single local path component, and a run id that left neither a log nor a record (a typo, or a pruned run) is an error rather than an empty success. `testdesk_artifacts` applies the same rule. `pause` holds future queue items without suspending running subprocesses; `stop` and `kill` share the manager cancellation path and cancel active plus queued runs cleanly.
 
 The scheduling boundary enforces pause: once `testdesk_control` acknowledges `pause`, no further queued item can transition to running. In-flight items finish (they are not suspended) and their status is reported. `testdesk_control` returns `paused`, the affected run's compact status, and its current item so agents can distinguish "no more dispatch" from "execution suspended". Repeated pause/resume calls are idempotent, and a paused queue can still be stopped. `testdesk_snapshot` includes the same `paused` flag.

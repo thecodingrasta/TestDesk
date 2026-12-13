@@ -129,3 +129,58 @@ func TestInstallReportsInstructionFailureAfterMCPConfig(t *testing.T) {
 		t.Fatalf("MCP configuration should have been installed: %v", err)
 	}
 }
+
+func TestEveryTargetInstallsIntoAnIsolatedHomeAndAReinstallChangesNothingElse(t *testing.T) {
+	project := t.TempDir()
+	t.Setenv("HOME", project)
+	t.Setenv("USERPROFILE", project)
+	t.Setenv("APPDATA", filepath.Join(project, "AppData"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(project, ".config"))
+	installer, err := NewInstaller(project, filepath.Join(project, "testdesk-bin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	targets := []TargetID{TargetUniversal, TargetClaude, TargetCursorGemini, TargetWindsurf, TargetCline, TargetCodex, TargetOpenCode, TargetCLI,
+		TargetClaudeCode, TargetClaudeDesktop, TargetAntigravity, TargetCursor, TargetVSCode}
+	for _, target := range targets {
+		if target == TargetUniversal || target == TargetCLI {
+			// These two are copied by hand: installing one is refused by design.
+			if _, err := installer.Install(target); err == nil {
+				t.Errorf("%s must not be installable", target)
+			}
+			if strings.TrimSpace(installer.Manual(target)) == "" {
+				t.Errorf("%s has no manual instructions", target)
+			}
+			continue
+		}
+		first, err := installer.Install(target)
+		if err != nil {
+			t.Errorf("install %s: %v", target, err)
+			continue
+		}
+		again, err := installer.Install(target)
+		if err != nil || again.ConfigPath != first.ConfigPath {
+			t.Errorf("reinstall %s: %+v %v", target, again, err)
+		}
+		if manual := installer.Manual(target); strings.TrimSpace(manual) == "" {
+			t.Errorf("%s has no manual instructions", target)
+		}
+	}
+	if _, err := installer.Install(TargetID("no-such-agent")); err == nil {
+		t.Error("an unknown target must be refused")
+	}
+	workspaces, err := installer.Detect()
+	if err != nil || len(workspaces) == 0 {
+		t.Fatalf("detect: %v %v", workspaces, err)
+	}
+	Sort(workspaces)
+	for i := 1; i < len(workspaces); i++ {
+		if workspaces[i-1].Name > workspaces[i].Name {
+			t.Errorf("workspaces are sorted by name: %q before %q", workspaces[i-1].Name, workspaces[i].Name)
+		}
+	}
+	codex, err := os.ReadFile(filepath.Join(project, ".codex", "config.toml"))
+	if err == nil && strings.Count(string(codex), "[mcp_servers.testdesk]") != 1 {
+		t.Errorf("a reinstall must replace the Codex table, not append another: %s", codex)
+	}
+}

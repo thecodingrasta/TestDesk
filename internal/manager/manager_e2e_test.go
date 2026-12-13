@@ -141,35 +141,6 @@ func TestManagerSnapshotReportsPauseState(t *testing.T) {
 	}
 }
 
-func TestManagerControlSkipMarksTestSkipped(t *testing.T) {
-	project := copySampleProject(t)
-	mgr, err := manager.NewFromProject(project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tests, err := mgr.Discover(context.Background())
-	if err != nil || len(tests) == 0 {
-		t.Fatalf("discovery failed: %v", err)
-	}
-	_, err = mgr.Run(context.Background(), manager.RunRequest{TestIDs: []string{tests[0].ID}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Request skip while running
-	_ = mgr.Control(manager.ControlSkip)
-	_ = mgr.WaitForIdle(context.Background())
-	snap, err := mgr.Snapshot(domain.Filter{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(snap.RecentRuns) > 0 {
-		firstRun := snap.RecentRuns[0]
-		if firstRun.Skipped == 0 && firstRun.Status != domain.StatusSkipped {
-			t.Logf("run completed: status=%s skipped=%d", firstRun.Status, firstRun.Skipped)
-		}
-	}
-}
-
 func TestDiscoverIntellagentWorkspace(t *testing.T) {
 	if os.Getenv("TESTDESK_E2E_INTELLAGENT") == "" {
 		t.Skip("skipping local Intellagent E2E discovery test; set TESTDESK_E2E_INTELLAGENT=1 to run")

@@ -1,0 +1,9 @@
+{
+  "name": "corpus-node-vitest",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "devDependencies": {
+    "vitest": "4.1.12"
+  }
+}

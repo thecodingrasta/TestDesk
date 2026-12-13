@@ -24,7 +24,11 @@ The manager combines command status with parsed result evidence. A failed comman
 
 The Test Manager, compact controller and MCP all call the same application/manager methods. Live output has one DOM element and one diagnostics-backed state; when a run is active the element is moved into the resizable panel below the test list, and it returns to the Active Run pane at terminal state. Moving the element preserves the captured text and scroll position. Output is rendered as text nodes, never HTML; classification uses provider/result-aware prefixes rather than substring matching ("0 failed" is not a failure), and the raw log remains authoritative for copy and export.
 
-Configuration recovery lives in `internal/config`: inspection distinguishes missing, corrupt and inaccessible state, and regeneration reuses detection without touching the project's workspace history. The UI and MCP both call this same path. Window geometry is persisted only when visible and valid, and restored against current monitor work areas.
+Configuration recovery lives in `internal/config`: inspection distinguishes missing, corrupt and inaccessible state, and regeneration reuses detection without touching the project's workspace history. The UI and MCP both call this same path.
+
+Tool resolution for runner commands lives in `internal/toolchain`. SDK subcommands of `dotnet` resolve to a host that has an SDK, and Python tools resolve from the project's `.venv` first. Discovery problems are classified in `internal/manager`, kept as `domain.DiscoveryIssue` values, and saved to `.testdesk/discovery.json`; the UI, MCP and CLI all read that one structure. `go test -list` output is parsed with `discovery.ParseDetailed`, which accepts a non-zero exit only for the Go list parser and records a failing package that still listed names as a warning.
+
+Frameworks whose own tool cannot list tests are listed by other means, each with a stated limit (see [Test providers](PROVIDERS.md)). `internal/sourcescan` reads Java test sources and Cypress spec files and runs no process. The manager adds a second, non-executing pass for Jest (a dry run that matches no test name), Vitest (its collection API, for `it.skip` and `it.todo`), Cargo (`--doc -- --list`) and Cypress (a run with a generated support file that makes every test pending). A pass that fails never discards what the first pass listed: it adds a warning issue instead, and a result that cannot be attributed to exactly one catalogued test settles nothing.
 
 ## Storage
 

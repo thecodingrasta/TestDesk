@@ -18,6 +18,10 @@ func ParseCargoText(stdout string) ([]domain.TestResult, error) {
 			continue
 		}
 		name, outcome, ok := strings.Cut(strings.TrimPrefix(line, "test "), " ... ")
+		// libtest annotates a #[should_panic] test as "name - should panic". That is
+		// a description of the test, not part of its name, and left in it the result
+		// could never be matched to the test it belongs to.
+		name = strings.TrimSuffix(name, " - should panic")
 		if !ok || name == "" {
 			continue
 		}

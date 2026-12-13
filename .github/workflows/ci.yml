@@ -90,7 +90,7 @@ jobs:
   providers:
     name: Real providers (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -127,6 +127,17 @@ jobs:
           $installation = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
           if (!$installation) { throw 'Visual C++ desktop build tools are required for Cargo integration tests' }
           Import-Module (Join-Path $installation 'Common7/Tools/Microsoft.VisualStudio.DevShell.dll')
+      # The Maven and Gradle corpus projects use JUnit 6, which needs Java 17.
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      # Cypress runs Electron, which needs these libraries and a display server.
+      - name: Install Cypress system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb libgtk-3-0t64 libgbm1 libnotify4 libnss3 libxss1 libasound2t64 libxtst6 xauth
           Enter-VsDevShell -VsInstallPath $installation -SkipAutomaticLocation -DevCmdArguments '-arch=amd64 -host_arch=amd64'
           foreach ($name in @('PATH', 'LIB', 'LIBPATH', 'INCLUDE')) {
             "$name=$([Environment]::GetEnvironmentVariable($name))" >> $env:GITHUB_ENV
@@ -146,6 +157,9 @@ jobs:
         run: |
           export TESTDESK_JEST_INSTALL="$RUNNER_TEMP/testdesk-providers/node"
           export TESTDESK_VITEST_FIXTURE="$RUNNER_TEMP/testdesk-providers/node"
+          java -version
+          mvn --version
+          gradle --version
           go test ./internal/manager -count=1 -timeout=25m
 
   vulnerabilities:
@@ -155,6 +169,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+      # Each corpus project has test counts that its own framework tooling established.
+      # TestDesk must list exactly that many and account for every one after a full run.
+      # A missing toolchain fails here; it is never skipped silently.
+      - name: Discover and run every test of the real-project corpus
+        shell: bash
+        env:
+          TESTDESK_REAL_CORPUS: '1'
+        run: go test ./internal/manager -run 'TestCorpus' -count=1 -timeout=50m -v
         os: [ubuntu-24.04, windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

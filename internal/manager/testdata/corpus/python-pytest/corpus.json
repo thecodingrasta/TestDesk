@@ -1,0 +1,14 @@
+{
+  "name": "python-pytest",
+  "kind": "pytest",
+  "requires": ["python"],
+  "setup": [],
+  "requirements": "requirements.txt",
+  "providers": 1,
+  "discovered": 105,
+  "passed": 101,
+  "failed": 2,
+  "skipped": 2,
+  "unknown": 0,
+  "notes": "Measured with pytest itself: --collect-only reports 105 tests and a full run gives 101 passed, 2 failed, 1 skipped, 1 xfailed. pytest is installed only in the project .venv (not on PATH), as in real projects. The JUnit report folds the strict xfail into skipped (skipped=2), so TestDesk shows 2 skipped."
+}

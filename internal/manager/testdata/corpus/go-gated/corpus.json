@@ -1,0 +1,13 @@
+{
+  "name": "go-gated",
+  "kind": "go-test",
+  "requires": ["go"],
+  "setup": [],
+  "unit": "test",
+  "discovered": 19,
+  "passed": 16,
+  "failed": 2,
+  "skipped": 1,
+  "unknown": 0,
+  "notes": "alpha: 6 tests + 1 benchmark + 1 example + 1 fuzz = 9 listed. beta: 5 tests behind a TestMain gate that exits 1 in -list mode (the ParaGit shape). gamma: no tests. delta: 2 internal + 3 external-package tests. Subtests are not listed by go test -list. TestDesk runs each test on its own; a benchmark is run with -run ^$ -bench ^Name$, so it executes once and passes (go test ./... alone would skip it)."
+}

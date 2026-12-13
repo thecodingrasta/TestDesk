@@ -50,8 +50,8 @@ func TestNormaliseEnforcesSafeDesktopSizes(t *testing.T) {
 		t.Fatalf("large compact dimensions invalid: %+v", cfgLarge.UI)
 	}
 
-	if cfg.UI.ManagerWidth < 1250 || cfg.UI.ManagerHeight < 825 {
-		t.Fatalf("manager size was not normalised: %dx%d", cfg.UI.ManagerWidth, cfg.UI.ManagerHeight)
+	if cfg.UI.ManagerWidth != domain.DefaultManagerWidth || cfg.UI.ManagerHeight != domain.DefaultManagerHeight {
+		t.Fatalf("an unusable manager size was not replaced by the default: %dx%d", cfg.UI.ManagerWidth, cfg.UI.ManagerHeight)
 	}
 }
 
@@ -73,7 +73,7 @@ func TestDetectIncludesCypressProvider(t *testing.T) {
 	cfg := Detect(root)
 	for _, provider := range cfg.Providers {
 		if provider.ID == "cypress" {
-			if provider.Kind != domain.ProviderCypress || provider.Run.All.IsZero() || provider.Results.Format != "junit" {
+			if provider.Kind != domain.ProviderCypress || provider.Run.All.IsZero() || provider.Run.Test.IsZero() || provider.Discover.Parser != "cypress-specs" || provider.Results.Format != "junit-dir" {
 				t.Fatalf("invalid Cypress provider: %+v", provider)
 			}
 			return

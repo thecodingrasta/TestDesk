@@ -120,7 +120,38 @@ type UIConfig struct {
 	ManagerX              int            `json:"managerX,omitempty"`
 	ManagerY              int            `json:"managerY,omitempty"`
 	ManagerPositionSet    bool           `json:"managerPositionSet,omitempty"`
+	ManagerMaximised      bool           `json:"managerMaximised,omitempty"`
 	LogRetentionDays      int            `json:"logRetentionDays,omitempty"`
+}
+
+// Manager window sizes. The default is the size TestDesk opens at before a user
+// has chosen one; the minimum is the smallest layout the UI is designed for.
+const (
+	DefaultManagerWidth  = 940
+	DefaultManagerHeight = 620
+	MinManagerWidth      = 800
+	MinManagerHeight     = 520
+	// LegacyManagerWidth and LegacyManagerHeight were the previous forced default.
+	// A saved size equal to them was never a choice, so it is treated as unset.
+	LegacyManagerWidth  = 1250
+	LegacyManagerHeight = 825
+	maxManagerDimension = 8000
+)
+
+// NormaliseManagerSize returns a usable manager window size. A missing, absurd,
+// too-small or legacy-default size becomes the default; anything else is the
+// user's own choice and is kept exactly.
+func NormaliseManagerSize(width int, height int) (int, int) {
+	if width == LegacyManagerWidth && height == LegacyManagerHeight {
+		return DefaultManagerWidth, DefaultManagerHeight
+	}
+	if width < MinManagerWidth || width > maxManagerDimension {
+		width = DefaultManagerWidth
+	}
+	if height < MinManagerHeight || height > maxManagerDimension {
+		height = DefaultManagerHeight
+	}
+	return width, height
 }
 
 // Bool returns a pointer to value for optional boolean settings.
@@ -156,40 +187,66 @@ type ProjectConfig struct {
 
 // TestCase is a stable descriptor discovered from a provider.
 type TestCase struct {
-	ID                   string       `json:"id"`
-	ProviderID           string       `json:"providerId"`
-	ProviderName         string       `json:"providerName"`
-	ProviderKind         ProviderKind `json:"providerKind"`
-	Name                 string       `json:"name"`
-	FullName             string       `json:"fullName"`
-	Selector             string       `json:"selector"`
-	GoPackage            string       `json:"goPackage,omitempty"`
-	JestProject          string       `json:"jestProject,omitempty"`
-	VitestProject        string       `json:"vitestProject,omitempty"`
-	CargoPackage         string       `json:"cargoPackage,omitempty"`
-	CargoTargetKind      string       `json:"cargoTargetKind,omitempty"`
-	CargoTargetName      string       `json:"cargoTargetName,omitempty"`
-	DotNetFilterProperty string       `json:"dotNetFilterProperty,omitempty"`
-	DotNetProject        string       `json:"dotNetProject,omitempty"`
-	DotNetNUnitLegacy    bool         `json:"dotNetNUnitLegacy,omitempty"`
-	File                 string       `json:"file,omitempty"`
-	Line                 int          `json:"line,omitempty"`
-	Layer                string       `json:"layer,omitempty"`
-	Module               string       `json:"module,omitempty"`
-	Tags                 []string     `json:"tags,omitempty"`
-	LastStatus           Status       `json:"lastStatus"`
-	LastDurationMillis   int64        `json:"lastDurationMillis,omitempty"`
-	LastRunID            string       `json:"lastRunId,omitempty"`
-	LastFailure          string       `json:"lastFailure,omitempty"`
-	DiscoveredAt         time.Time    `json:"discoveredAt"`
+	ID           string       `json:"id"`
+	ProviderID   string       `json:"providerId"`
+	ProviderName string       `json:"providerName"`
+	ProviderKind ProviderKind `json:"providerKind"`
+	Name         string       `json:"name"`
+	FullName     string       `json:"fullName"`
+	Selector     string       `json:"selector"`
+	GoPackage    string       `json:"goPackage,omitempty"`
+	JestProject  string       `json:"jestProject,omitempty"`
+	// JestTestName is the full name Jest gives one test (ancestor titles and
+	// title, space separated). It is empty for a file-level entry.
+	JestTestName    string `json:"jestTestName,omitempty"`
+	VitestProject   string `json:"vitestProject,omitempty"`
+	CargoPackage    string `json:"cargoPackage,omitempty"`
+	CargoTargetKind string `json:"cargoTargetKind,omitempty"`
+	CargoTargetName string `json:"cargoTargetName,omitempty"`
+	// BuildModule is the directory of the Maven or Gradle module that owns a test,
+	// relative to the provider root ("." for the root itself).
+	BuildModule string `json:"buildModule,omitempty"`
+	// JUnitDisplayName is a @DisplayName literal a runner may report in place of
+	// the method name.
+	JUnitDisplayName string `json:"junitDisplayName,omitempty"`
+	// TitlePath is the describe/context titles and the test title of one Cypress
+	// test, outermost first. It is empty for a whole-spec entry.
+	TitlePath            []string  `json:"titlePath,omitempty"`
+	DotNetFilterProperty string    `json:"dotNetFilterProperty,omitempty"`
+	DotNetProject        string    `json:"dotNetProject,omitempty"`
+	DotNetNUnitLegacy    bool      `json:"dotNetNUnitLegacy,omitempty"`
+	File                 string    `json:"file,omitempty"`
+	Line                 int       `json:"line,omitempty"`
+	Layer                string    `json:"layer,omitempty"`
+	Module               string    `json:"module,omitempty"`
+	Tags                 []string  `json:"tags,omitempty"`
+	LastStatus           Status    `json:"lastStatus"`
+	LastDurationMillis   int64     `json:"lastDurationMillis,omitempty"`
+	LastRunID            string    `json:"lastRunId,omitempty"`
+	LastFailure          string    `json:"lastFailure,omitempty"`
+	DiscoveredAt         time.Time `json:"discoveredAt"`
+}
+
+// TestStatus is the recorded result of one test: the part of a TestCase that
+// changes when tests run. A UI that already holds the catalogue refreshes from
+// these instead of fetching every test again.
+type TestStatus struct {
+	ID                 string `json:"id"`
+	LastStatus         Status `json:"lastStatus"`
+	LastDurationMillis int64  `json:"lastDurationMillis,omitempty"`
+	LastRunID          string `json:"lastRunId,omitempty"`
+	LastFailure        string `json:"lastFailure,omitempty"`
 }
 
 // TestResult is parsed from runner output artifacts.
 type TestResult struct {
-	Name           string `json:"name"`
-	FullName       string `json:"fullName"`
-	Selector       string `json:"selector"`
-	File           string `json:"file,omitempty"`
+	Name     string `json:"name"`
+	FullName string `json:"fullName"`
+	Selector string `json:"selector"`
+	File     string `json:"file,omitempty"`
+	// Project is the suite's hostname attribute. Playwright puts the project name
+	// there, which is what tells two copies of one test apart.
+	Project        string `json:"project,omitempty"`
 	Status         Status `json:"status"`
 	DurationMillis int64  `json:"durationMillis,omitempty"`
 	Message        string `json:"message,omitempty"`
@@ -248,18 +305,51 @@ type Filter struct {
 	Offset        int      `json:"offset,omitempty"`
 }
 
+// DiscoveryIssue describes one provider-level problem found while discovering
+// tests. It is structured so that every client can present it concisely, group
+// repeats of one cause, and offer an action, instead of showing raw tool output.
+type DiscoveryIssue struct {
+	ProviderID   string `json:"providerId"`
+	ProviderName string `json:"providerName,omitempty"`
+	// Code is a stable machine-readable cause such as dotnet_sdk_missing.
+	Code string `json:"code"`
+	// Severity is "error" when the provider could not list tests, or "warning"
+	// when it listed tests but something deserves attention.
+	Severity string `json:"severity"`
+	// Summary is one short sentence naming the cause.
+	Summary string `json:"summary"`
+	// Hint says what to do about it.
+	Hint string `json:"hint,omitempty"`
+	// Detail is a bounded excerpt of the tool's own output for diagnosis.
+	Detail string `json:"detail,omitempty"`
+	// Listed counts tests still listed despite the issue.
+	Listed int `json:"listed,omitempty"`
+	// Retained counts earlier results kept because discovery failed.
+	Retained int `json:"retained,omitempty"`
+}
+
+// Discovery issue severities.
+const (
+	IssueError   = "error"
+	IssueWarning = "warning"
+)
+
 // Snapshot is the compact state returned to UI and MCP clients.
 type Snapshot struct {
-	ProjectName       string     `json:"projectName"`
-	ProviderCount     int        `json:"providerCount"`
-	TestCount         int        `json:"testCount"`
-	QueuedCount       int        `json:"queuedCount"`
-	Paused            bool       `json:"paused"`
-	DiscoveryState    string     `json:"discoveryState,omitempty"`
-	DiscoveryError    string     `json:"discoveryError,omitempty"`
-	Running           *Run       `json:"running,omitempty"`
-	RecentRuns        []Run      `json:"recentRuns"`
-	Tests             []TestCase `json:"tests,omitempty"`
-	ActiveProviderIDs []string   `json:"activeProviderIds"`
-	GeneratedAt       time.Time  `json:"generatedAt"`
+	ProjectName   string `json:"projectName"`
+	ProviderCount int    `json:"providerCount"`
+	TestCount     int    `json:"testCount"`
+	// CatalogRevision changes whenever the catalogue or any recorded result does.
+	// A client holding the catalogue compares it with the one it last saw.
+	CatalogRevision   uint64           `json:"catalogRevision"`
+	QueuedCount       int              `json:"queuedCount"`
+	Paused            bool             `json:"paused"`
+	DiscoveryState    string           `json:"discoveryState,omitempty"`
+	DiscoveryError    string           `json:"discoveryError,omitempty"`
+	DiscoveryIssues   []DiscoveryIssue `json:"discoveryIssues,omitempty"`
+	Running           *Run             `json:"running,omitempty"`
+	RecentRuns        []Run            `json:"recentRuns"`
+	Tests             []TestCase       `json:"tests,omitempty"`
+	ActiveProviderIDs []string         `json:"activeProviderIds"`
+	GeneratedAt       time.Time        `json:"generatedAt"`
 }

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"runtime"
 	"sort"
 	"strings"
@@ -40,6 +41,21 @@ func Load(projectRoot string) (domain.ProjectConfig, error) {
 		return domain.ProjectConfig{}, err
 	}
 	return cfg, nil
+}
+
+// LoadUI reads only the interface settings of a project, without looking at
+// the project's files for providers. Opening the window needs just these, and
+// detection on a large workspace takes seconds.
+func LoadUI(projectRoot string) (domain.UIConfig, error) {
+	data, err := os.ReadFile(filepath.Join(projectRoot, FileName))
+	if err != nil {
+		return domain.UIConfig{}, err
+	}
+	var cfg domain.ProjectConfig
+	if err := json.Unmarshal(bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF}), &cfg); err != nil {
+		return domain.UIConfig{}, fmt.Errorf("parse %s: %w", filepath.Join(projectRoot, FileName), err)
+	}
+	return Normalise(projectRoot, domain.ProjectConfig{UI: cfg.UI}).UI, nil
 }
 
 // MergeDetectedProviders preserves configured providers while appending newly
@@ -302,12 +318,7 @@ func Normalise(projectRoot string, cfg domain.ProjectConfig) domain.ProjectConfi
 		}
 		cfg.UI.CompactExpandedHeight = cfg.UI.CompactHeight + 94
 	}
-	if cfg.UI.ManagerWidth < 1200 {
-		cfg.UI.ManagerWidth = 1250
-	}
-	if cfg.UI.ManagerHeight < 790 {
-		cfg.UI.ManagerHeight = 825
-	}
+	cfg.UI.ManagerWidth, cfg.UI.ManagerHeight = domain.NormaliseManagerSize(cfg.UI.ManagerWidth, cfg.UI.ManagerHeight)
 	if cfg.UI.LogRetentionDays < 0 {
 		cfg.UI.LogRetentionDays = 7
 	}
@@ -316,6 +327,8 @@ func Normalise(projectRoot string, cfg domain.ProjectConfig) domain.ProjectConfi
 		cfg.Providers[idx] = migrateLegacyGoProvider(cfg.Providers[idx])
 		cfg.Providers[idx] = migrateLegacyCargoProvider(cfg.Providers[idx])
 		cfg.Providers[idx] = migrateLegacyJestResults(cfg.Providers[idx])
+		cfg.Providers[idx] = migrateLegacyBuildToolProvider(cfg.Providers[idx])
+		cfg.Providers[idx] = migrateLegacyCypressProvider(cfg.Providers[idx])
 		if cfg.Providers[idx].Name == "" {
 			cfg.Providers[idx].Name = cfg.Providers[idx].ID
 		}
@@ -370,13 +383,16 @@ func validVisibilityMode(mode domain.VisibilityMode) bool {
 }
 func Detect(projectRoot string) domain.ProjectConfig {
 	providers := make([]domain.Provider, 0, 9)
-	if hasAny(projectRoot, "*.sln", "*.slnx", "*.csproj", "**/*.csproj") {
+	// Everything that has to be looked for at any depth is found in one walk.
+	// A large workspace made one walk per question take several seconds.
+	evidence := scanTree(projectRoot)
+	if evidence.csproj || hasAny(projectRoot, "*.sln", "*.slnx", "*.csproj") {
 		providers = append(providers, dotNetProviders(projectRoot)...)
 	}
-	if hasAny(projectRoot, "playwright.config.*", "**/playwright.config.*") || packageMentions(projectRoot, "@playwright/test", "playwright") {
+	if evidence.playwright || hasAny(projectRoot, "playwright.config.*") || packageMentions(projectRoot, "@playwright/test", "playwright") {
 		providers = append(providers, PlaywrightProvider())
 	}
-	if hasAny(projectRoot, "cypress.config.*", "**/cypress.config.*") || packageMentions(projectRoot, "cypress") {
+	if evidence.cypress || hasAny(projectRoot, "cypress.config.*") || packageMentions(projectRoot, "cypress") {
 		providers = append(providers, CypressProvider())
 	}
 	if hasAny(projectRoot, "vitest.config.*", "vite.config.*") || packageMentions(projectRoot, "vitest") {
@@ -398,7 +414,7 @@ func Detect(projectRoot string) domain.ProjectConfig {
 		providers = append(providers, MavenProvider())
 	}
 	if hasAny(projectRoot, "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts") {
-		providers = append(providers, GradleProvider())
+		providers = append(providers, GradleProviderFor(projectRoot))
 	}
 	sort.SliceStable(providers, func(i, j int) bool { return providers[i].ID < providers[j].ID })
 	return Normalise(projectRoot, domain.ProjectConfig{
@@ -417,8 +433,8 @@ func Detect(projectRoot string) domain.ProjectConfig {
 			CompactWidth:          700,
 			CompactHeight:         190,
 			CompactExpandedHeight: 290,
-			ManagerWidth:          1250,
-			ManagerHeight:         825,
+			ManagerWidth:          domain.DefaultManagerWidth,
+			ManagerHeight:         domain.DefaultManagerHeight,
 			LogRetentionDays:      7,
 		},
 		Providers: providers,
@@ -435,7 +451,7 @@ func DotNetProvider() domain.Provider {
 		Enabled: true,
 		Tags:    []string{"backend", "unit", "integration", "xunit", "nunit", "mstest", "tunit"},
 		Discover: domain.DiscoverSpec{Parser: "dotnet-list", Command: domain.CommandSpec{
-			Exe: "dotnet", Args: []string{"test", "{{provider.root}}", "--list-tests", "--nologo"}, TimeoutSeconds: 180,
+			Exe: "dotnet", Args: []string{"test", "{{provider.root}}", "--list-tests", "--nologo"}, TimeoutSeconds: 600,
 		}},
 		Run: domain.RunSpec{
 			All:  domain.CommandSpec{Exe: "dotnet", Args: []string{"test", "{{provider.root}}", "--logger", "trx", "--results-directory", "{{artifact.dir}}"}, TimeoutSeconds: 1800},
@@ -448,7 +464,14 @@ func DotNetProvider() domain.Provider {
 func dotNetProviders(projectRoot string) []domain.Provider {
 	projects := dotNetTestProjects(projectRoot)
 	if len(projects) == 0 {
-		return []domain.Provider{DotNetProvider()}
+		// No project shows evidence of being a test project. A solution or project
+		// at the root can still be handed to `dotnet test`, which finds tests the
+		// evidence rules cannot see. Without one, there is nothing to run: a generic
+		// provider rooted at "." would only ever be an empty, slow provider.
+		if hasAny(projectRoot, "*.sln", "*.slnx", "*.csproj") {
+			return []domain.Provider{DotNetProvider()}
+		}
+		return nil
 	}
 	providers := make([]domain.Provider, 0, len(projects))
 	counts := make(map[string]int, len(projects))
@@ -481,8 +504,10 @@ func dotNetTestProjects(projectRoot string) []string {
 			return nil
 		}
 		if entry.IsDir() {
-			name := strings.ToLower(entry.Name())
-			if name == "bin" || name == "obj" || strings.HasPrefix(name, ".") {
+			if path == projectRoot {
+				return nil
+			}
+			if skippedProjectDirectory(entry.Name()) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -500,11 +525,36 @@ func dotNetTestProjects(projectRoot string) []string {
 	return projects
 }
 
-func isDotNetTestProject(projectRoot string, projectPath string) bool {
-	relative, err := filepath.Rel(projectRoot, projectPath)
-	if err == nil && strings.HasPrefix(filepath.ToSlash(relative), "tests/") {
+// dotNetTestMarkers are project-file references that only a test project has.
+// They are matched case-insensitively.
+var dotNetTestMarkers = []string{
+	"microsoft.net.test.sdk", "microsoft.testing.platform", "mstest.sdk", "testingplatform",
+	"xunit", "nunit", "mstest", "tunit",
+}
+
+var isTestProjectProperty = regexp.MustCompile(`(?i)<IsTestProject>\s*true\s*</IsTestProject>`)
+
+// isDotNetTestProject decides from evidence, not folder names. A project is a
+// test project when its name says so, or when it (or a shared Directory.Build
+// file above it) references a test SDK or framework. Living under tests/ is not
+// evidence: fixtures, probes and helper executables sit there too, and listing
+// them as providers only produces empty, slow providers.
+// skippedProjectDirectory names folders that hold build output, dependencies or
+// generated copies of a project. Projects found there are never the project the
+// user maintains, and walking node_modules can take many seconds.
+func skippedProjectDirectory(name string) bool {
+	name = strings.ToLower(name)
+	if strings.HasPrefix(name, ".") {
 		return true
 	}
+	switch name {
+	case "bin", "obj", "node_modules", "testresults", "artifacts", "packages", "target", "dist", "out":
+		return true
+	}
+	return false
+}
+
+func isDotNetTestProject(projectRoot string, projectPath string) bool {
 	if strings.Contains(strings.ToLower(filepath.Base(projectPath)), "test") {
 		return true
 	}
@@ -512,10 +562,50 @@ func isDotNetTestProject(projectRoot string, projectPath string) bool {
 	if err != nil {
 		return false
 	}
-	content := strings.ToLower(string(data))
-	return strings.Contains(content, "<istestproject>true</istestproject>") || strings.Contains(content, "microsoft.net.test.sdk")
+	if declaresTests(string(data)) {
+		return true
+	}
+	// Shared build files can apply the test SDK to every project below them.
+	// Only trust that for projects in a test directory, so a repo-wide
+	// Directory.Build.props cannot turn production projects into test providers.
+	relative, relErr := filepath.Rel(projectRoot, projectPath)
+	if relErr != nil || !inTestDirectory(filepath.ToSlash(relative)) {
+		return false
+	}
+	for dir := filepath.Dir(projectPath); ; dir = filepath.Dir(dir) {
+		for _, name := range []string{"Directory.Build.props", "Directory.Build.targets", "Directory.Packages.props"} {
+			if shared, readErr := os.ReadFile(filepath.Join(dir, name)); readErr == nil && declaresTests(string(shared)) {
+				return true
+			}
+		}
+		if dir == projectRoot || filepath.Dir(dir) == dir {
+			return false
+		}
+	}
 }
 
+func declaresTests(content string) bool {
+	if isTestProjectProperty.MatchString(content) {
+		return true
+	}
+	lower := strings.ToLower(content)
+	for _, marker := range dotNetTestMarkers {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func inTestDirectory(relative string) bool {
+	for _, segment := range strings.Split(relative, "/") {
+		switch strings.ToLower(segment) {
+		case "test", "tests":
+			return true
+		}
+	}
+	return false
+}
 func dotNetProviderForProject(project string) domain.Provider {
 	provider := DotNetProvider()
 	base := strings.TrimSuffix(filepath.Base(project), filepath.Ext(project))
@@ -605,7 +695,11 @@ func PlaywrightProvider() domain.Provider {
 	}
 }
 
+// CypressProvider lists spec files, because Cypress cannot list specs or tests,
+// and runs one spec with --spec. Mocha's reporter writes one report per spec, so
+// [hash] keeps a multi-spec run from overwriting each spec's report.
 func CypressProvider() domain.Provider {
+	reporter := []string{"--reporter", "junit", "--reporter-options", "mochaFile={{artifact.dir}}/results-[hash].xml"}
 	return domain.Provider{
 		ID:       "cypress",
 		Name:     "Cypress",
@@ -614,12 +708,26 @@ func CypressProvider() domain.Provider {
 		Root:     ".",
 		Enabled:  true,
 		Tags:     []string{"frontend", "e2e", "browser"},
-		Discover: domain.DiscoverSpec{Parser: "none", Command: domain.CommandSpec{}},
-		Run: domain.RunSpec{All: domain.CommandSpec{
-			Exe: "npx", Args: []string{"cypress", "run", "--reporter", "junit", "--reporter-options", "mochaFile={{artifact.path}}"}, TimeoutSeconds: 1800,
-		}},
-		Results: domain.ResultSpec{Format: "junit", Path: "{{artifact.path}}"},
+		Discover: domain.DiscoverSpec{Parser: "cypress-specs"},
+		Run: domain.RunSpec{
+			All:  domain.CommandSpec{Exe: "npx", Args: append([]string{"cypress", "run"}, reporter...), TimeoutSeconds: 1800},
+			Test: domain.CommandSpec{Exe: "npx", Args: append([]string{"cypress", "run", "--spec", "{{test.selector}}"}, reporter...), TimeoutSeconds: 900},
+		},
+		Results: domain.ResultSpec{Format: "junit-dir", Path: "{{artifact.dir}}"},
 	}
+}
+
+// migrateLegacyCypressProvider upgrades the earlier generated provider, which
+// could only run everything and wrote every spec's report to one file.
+func migrateLegacyCypressProvider(provider domain.Provider) domain.Provider {
+	if provider.Kind != domain.ProviderCypress || provider.Discover.Parser != "none" || !provider.Discover.Command.IsZero() || !provider.Run.Test.IsZero() ||
+		provider.Run.All.Exe != "npx" || !reflect.DeepEqual(provider.Run.All.Args, []string{"cypress", "run", "--reporter", "junit", "--reporter-options", "mochaFile={{artifact.path}}"}) ||
+		provider.Results != (domain.ResultSpec{Format: "junit", Path: "{{artifact.path}}"}) {
+		return provider
+	}
+	current := CypressProvider()
+	provider.Discover, provider.Run, provider.Results = current.Discover, current.Run, current.Results
+	return provider
 }
 func VitestProvider() domain.Provider {
 	return domain.Provider{
@@ -706,18 +814,77 @@ func migrateLegacyCargoProvider(provider domain.Provider) domain.Provider {
 	return provider
 }
 
+// MavenProvider lists JUnit tests by reading the project's test sources, because
+// Surefire has no listing mode, and runs one test with -Dtest=Class#method.
 func MavenProvider() domain.Provider {
-	return domain.Provider{ID: "maven", Name: "Maven tests", Kind: domain.ProviderMaven, Layer: "backend", Root: ".", Enabled: true, Tags: []string{"backend", "junit"}, Discover: domain.DiscoverSpec{Parser: "none", Command: domain.CommandSpec{}}, Run: domain.RunSpec{All: domain.CommandSpec{Exe: "mvn", Args: []string{"test"}, TimeoutSeconds: 1800}}, Results: domain.ResultSpec{Format: "junit-dir", Path: "target/surefire-reports"}}
+	return domain.Provider{
+		ID: "maven", Name: "Maven tests", Kind: domain.ProviderMaven, Layer: "backend", Root: ".", Enabled: true, Tags: []string{"backend", "junit"},
+		Discover: domain.DiscoverSpec{Parser: "junit-source"},
+		Run: domain.RunSpec{
+			All:  domain.CommandSpec{Exe: "mvn", Args: []string{"-B", "test"}, TimeoutSeconds: 1800},
+			Test: domain.CommandSpec{Exe: "mvn", Args: []string{"-B", "test", "-f", "{{test.buildModule}}/pom.xml", "-Dtest={{test.selector}}", "-Dsurefire.failIfNoSpecifiedTests=false", "-DfailIfNoTests=false"}, TimeoutSeconds: 900},
+		},
+		Results: domain.ResultSpec{Format: "junit-modules", Path: "target/surefire-reports"},
+	}
 }
 
+// GradleProvider uses the Gradle wrapper. GradleProviderFor falls back to a
+// gradle on PATH when the project has no wrapper.
 func GradleProvider() domain.Provider {
 	gradleExe := "./gradlew"
 	if runtime.GOOS == "windows" {
 		gradleExe = "gradlew.bat"
 	}
-	return domain.Provider{ID: "gradle", Name: "Gradle tests", Kind: domain.ProviderGradle, Layer: "backend", Root: ".", Enabled: true, Tags: []string{"backend", "junit"}, Discover: domain.DiscoverSpec{Parser: "none", Command: domain.CommandSpec{}}, Run: domain.RunSpec{All: domain.CommandSpec{Exe: gradleExe, Args: []string{"test"}, TimeoutSeconds: 1800}}, Results: domain.ResultSpec{Format: "junit-dir", Path: "build/test-results/test"}}
+	return gradleProviderWith(gradleExe)
 }
 
+// GradleProviderFor picks the wrapper when the project ships one.
+func GradleProviderFor(projectRoot string) domain.Provider {
+	if hasAny(projectRoot, "gradlew", "gradlew.bat") {
+		return GradleProvider()
+	}
+	return gradleProviderWith("gradle")
+}
+
+func gradleProviderWith(gradleExe string) domain.Provider {
+	return domain.Provider{
+		ID: "gradle", Name: "Gradle tests", Kind: domain.ProviderGradle, Layer: "backend", Root: ".", Enabled: true, Tags: []string{"backend", "junit"},
+		Discover: domain.DiscoverSpec{Parser: "junit-source"},
+		Run: domain.RunSpec{
+			// cleanTest forces a rerun: Gradle skips an up-to-date test task and
+			// would leave stale reports behind.
+			All:  domain.CommandSpec{Exe: gradleExe, Args: []string{"--console=plain", "cleanTest", "test"}, TimeoutSeconds: 1800},
+			Test: domain.CommandSpec{Exe: gradleExe, Args: []string{"--console=plain", "-p", "{{test.buildModule}}", "cleanTest", "test", "--tests", "{{test.selector}}"}, TimeoutSeconds: 900},
+		},
+		Results: domain.ResultSpec{Format: "junit-modules", Path: "build/test-results/test"},
+	}
+}
+
+// migrateLegacyBuildToolProvider upgrades the earlier generated Maven and
+// Gradle providers, which could only run everything, to source-scanned ones.
+// A provider the user changed in any way is left alone.
+func migrateLegacyBuildToolProvider(provider domain.Provider) domain.Provider {
+	var current domain.Provider
+	switch provider.Kind {
+	case domain.ProviderMaven:
+		current = MavenProvider()
+		if !(provider.Run.All.Exe == "mvn" && reflect.DeepEqual(provider.Run.All.Args, []string{"test"}) && provider.Results == (domain.ResultSpec{Format: "junit-dir", Path: "target/surefire-reports"})) {
+			return provider
+		}
+	case domain.ProviderGradle:
+		current = gradleProviderWith(provider.Run.All.Exe)
+		if !(reflect.DeepEqual(provider.Run.All.Args, []string{"test"}) && provider.Results == (domain.ResultSpec{Format: "junit-dir", Path: "build/test-results/test"})) {
+			return provider
+		}
+	default:
+		return provider
+	}
+	if provider.Discover.Parser != "none" || !provider.Discover.Command.IsZero() || !provider.Run.Test.IsZero() {
+		return provider
+	}
+	provider.Discover, provider.Run, provider.Results = current.Discover, current.Run, current.Results
+	return provider
+}
 func inferLayer(kind domain.ProviderKind) string {
 	switch kind {
 	case domain.ProviderPlaywright, domain.ProviderCypress, domain.ProviderVitest, domain.ProviderJest:
@@ -725,6 +892,60 @@ func inferLayer(kind domain.ProviderKind) string {
 	default:
 		return "backend"
 	}
+}
+
+// treeEvidence is what Detect looks for anywhere below a project root.
+type treeEvidence struct {
+	csproj     bool
+	playwright bool
+	cypress    bool
+}
+
+// scanTree walks a project once and reports the files that mean a provider.
+// It skips the same folders that hasAny does: hidden folders, dependencies and
+// build output.
+func scanTree(root string) treeEvidence {
+	var found treeEvidence
+	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		name := d.Name()
+		if d.IsDir() {
+			if skippedDetectionDirectory(name) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !found.csproj && strings.HasSuffix(name, ".csproj") {
+			found.csproj = true
+		}
+		if !found.playwright && strings.HasPrefix(name, "playwright.config.") {
+			found.playwright = true
+		}
+		if !found.cypress && strings.HasPrefix(name, "cypress.config.") {
+			found.cypress = true
+		}
+		if found.csproj && found.playwright && found.cypress {
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	return found
+}
+
+// skippedDetectionDirectory names folders that hold dependencies or build output,
+// which are never where a project keeps its own configuration. One real workspace
+// had 26,000 folders under artifacts, and walking them was most of its start-up time.
+func skippedDetectionDirectory(name string) bool {
+	if strings.HasPrefix(name, ".") && name != "." {
+		return true
+	}
+	switch strings.ToLower(name) {
+	case "node_modules", "vendor", "bin", "obj", "target", "dist", "build", "artifacts", "testresults":
+		return true
+	}
+	return false
 }
 
 func hasAny(root string, patterns ...string) bool {
@@ -736,8 +957,7 @@ func hasAny(root string, patterns ...string) bool {
 					return nil
 				}
 				if d.IsDir() {
-					name := d.Name()
-					if (strings.HasPrefix(name, ".") && name != ".") || name == "node_modules" || name == "vendor" || name == "bin" || name == "obj" || name == "target" || name == "dist" || name == "build" {
+					if skippedDetectionDirectory(d.Name()) {
 						return filepath.SkipDir
 					}
 					return nil

@@ -1,0 +1,13 @@
+{
+  "name": "node-vitest",
+  "kind": "vitest",
+  "requires": ["node", "npm"],
+  "setup": [["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"]],
+  "providers": 1,
+  "discovered": 133,
+  "passed": 130,
+  "failed": 2,
+  "skipped": 1,
+  "unknown": 0,
+  "notes": "Measured with vitest itself: a full run sees 133 tests (130 pass, 2 fail, 1 skipped). `vitest list --json` returns only 132 because it omits it.skip tests, so TestDesk adds the skipped and todo tests that Vitest's own collector reports (collection runs no test body), which brings the catalog to all 133."
+}

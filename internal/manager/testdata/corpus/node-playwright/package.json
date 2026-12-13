@@ -1,0 +1,8 @@
+{
+  "name": "corpus-node-playwright",
+  "private": true,
+  "version": "1.0.0",
+  "devDependencies": {
+    "@playwright/test": "1.66.0"
+  }
+}

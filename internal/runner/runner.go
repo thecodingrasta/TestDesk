@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/thecodingrasta/testdesk/internal/domain"
+	"github.com/thecodingrasta/testdesk/internal/toolchain"
 )
 
 // EventType identifies streamed process output and lifecycle changes.
@@ -47,7 +48,40 @@ type ProcessRunner struct{}
 
 func NewProcessRunner() ProcessRunner { return ProcessRunner{} }
 
+// prepareToolchain points SDK-dependent dotnet commands at an installation that
+// actually has an SDK. PATH order alone is not trustworthy: a runtime-only
+// dotnet earlier on PATH makes every `dotnet test` fail with host error
+// 0x8000809b, so each .NET provider would silently report no tests.
+func prepareToolchain(command domain.CommandSpec) (domain.CommandSpec, error) {
+	if toolchain.IsProjectPythonTool(command.Exe) {
+		// Prefer the project's own virtualenv over whatever PATH offers.
+		if resolved, ok := toolchain.ResolveProjectTool(command.WorkingDir, command.Exe); ok {
+			command.Exe = resolved
+		}
+		return command, nil
+	}
+	if !toolchain.IsDotNetExecutable(command.Exe) || !toolchain.NeedsSDK(command.Args) {
+		return command, nil
+	}
+	host, err := toolchain.CachedDotNet(command.Env)
+	if err != nil {
+		return command, fmt.Errorf("cannot run %q: %w", command.Exe, err)
+	}
+	command.Exe = host.Exe
+	env := make(map[string]string, len(command.Env)+1)
+	for key, value := range command.Env {
+		env[key] = value
+	}
+	env["DOTNET_ROOT"] = host.Root
+	command.Env = env
+	return command, nil
+}
+
 func (ProcessRunner) Run(ctx context.Context, command domain.CommandSpec, onEvent func(Event)) (Result, error) {
+	command, prepareErr := prepareToolchain(command)
+	if prepareErr != nil {
+		return Result{}, prepareErr
+	}
 	if result, err, handled := runPlatformProcess(ctx, command, onEvent); handled {
 		return result, err
 	}
@@ -180,7 +214,7 @@ func (c *lineCapture) finish() {
 }
 
 func (c *lineCapture) emit(line []byte) {
-	cleanLine := strings.TrimRight(string(line), "\r\n")
+	cleanLine := StripTerminalEscapes(strings.TrimRight(string(line), "\r\n"))
 	_, _ = c.output.WriteString(cleanLine + "\n")
 	if c.onEvent != nil {
 		c.onEvent(Event{Type: c.eventType, Line: cleanLine, Timestamp: time.Now().UTC()})

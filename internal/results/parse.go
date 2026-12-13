@@ -45,6 +45,8 @@ func Parse(format string, path string, stdout string) ([]domain.TestResult, erro
 type junitTestsuite struct {
 	XMLName   xml.Name         `xml:"testsuite"`
 	Name      string           `xml:"name,attr"`
+	Hostname  string           `xml:"hostname,attr"`
+	File      string           `xml:"file,attr"`
 	TestCases []junitTestcase  `xml:"testcase"`
 	Suites    []junitTestsuite `xml:"testsuite"`
 }
@@ -131,16 +133,49 @@ func ParseJUnit(data []byte) ([]domain.TestResult, error) {
 	var suites junitTestsuites
 	if err := xml.Unmarshal(data, &suites); err == nil && len(suites.Suites) > 0 {
 		var results []domain.TestResult
+		files := map[string]bool{}
 		for _, suite := range suites.Suites {
 			results = append(results, suite.toResults()...)
+			suite.collectFiles(files)
 		}
-		return results, nil
+		return inheritSuiteFile(results, files), nil
 	}
 	var suite junitTestsuite
 	if err := xml.Unmarshal(data, &suite); err != nil {
 		return nil, err
 	}
-	return suite.toResults(), nil
+	files := map[string]bool{}
+	suite.collectFiles(files)
+	return inheritSuiteFile(suite.toResults(), files), nil
+}
+
+func (s junitTestsuite) collectFiles(files map[string]bool) {
+	if strings.TrimSpace(s.File) != "" {
+		files[strings.TrimSpace(s.File)] = true
+	}
+	for _, nested := range s.Suites {
+		nested.collectFiles(files)
+	}
+}
+
+// inheritSuiteFile gives results without a file the one file the report names.
+// Mocha's reporter (used by Cypress) writes one report per spec and records the
+// spec on a suite, not on its test cases. A report that names several files, or
+// none, is left as it is: attributing by guesswork would settle the wrong test.
+func inheritSuiteFile(results []domain.TestResult, files map[string]bool) []domain.TestResult {
+	if len(files) != 1 {
+		return results
+	}
+	var only string
+	for file := range files {
+		only = file
+	}
+	for i := range results {
+		if results[i].File == "" {
+			results[i].File = only
+		}
+	}
+	return results
 }
 
 func (s junitTestsuite) toResults() []domain.TestResult {
@@ -171,6 +206,7 @@ func (s junitTestsuite) toResults() []domain.TestResult {
 		results = append(results, domain.TestResult{
 			Name:           test.Name,
 			File:           test.File,
+			Project:        s.Hostname,
 			FullName:       fullName,
 			Selector:       fullName,
 			Status:         status,

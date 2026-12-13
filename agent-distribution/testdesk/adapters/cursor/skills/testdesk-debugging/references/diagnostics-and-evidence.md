@@ -10,7 +10,7 @@
 ## Test identity and `unknown` outcomes
 
 - `testdesk_test_details` accepts `testId` or unique `name`. If `name` matches more than one test in the project, the call rejects ambiguity and requires `testId`. If both `testId` and `name` are provided, they must refer to the same test.
-- TestDesk combines process exit status with structured report evidence (`go-json`, `vitest-json`, `junit`, `trx`, `trx-dir`, `cargo-text`, `junit-dir`, `none`). If a multi-target or custom run omits or duplicates identity records so a case cannot be matched unambiguously, that test remains `unknown` rather than falsely turning green.
+- TestDesk combines process exit status with structured report evidence (`go-json`, `vitest-json`, `junit`, `trx`, `trx-dir`, `cargo-text`, `junit-dir`, `junit-modules`, `none`). If a multi-target or custom run omits or duplicates identity records so a case cannot be matched unambiguously, that test remains `unknown` rather than falsely turning green.
 
 ## `testdesk_rerun_failed` behavior
 

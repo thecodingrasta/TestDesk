@@ -17,7 +17,7 @@ import (
 	"github.com/thecodingrasta/testdesk/internal/manager"
 )
 
-const serverVersion = "1.42.0"
+const serverVersion = "1.46.0"
 
 type Server struct {
 	mu             sync.RWMutex
@@ -771,12 +771,21 @@ func (s *Server) discoverProject(ctx context.Context, args map[string]any) (any,
 	}
 	tests, err := mgr.DiscoverWithProgress(ctx, onProgress)
 	status := mgr.DiscoveryStatus()
-	return map[string]any{
+	warning := errorString(err)
+	if warning == "" {
+		// Notices leave discovery successful but still deserve an explanation.
+		warning = status.Warning
+	}
+	payload := map[string]any{
 		"count":    len(tests),
-		"warning":  errorString(err),
+		"warning":  warning,
 		"outcome":  status.Outcome,
 		"failures": status.ProviderFailures,
-	}, nil
+	}
+	if issues := compactIssues(status.Issues); len(issues) > 0 {
+		payload["issues"] = issues
+	}
+	return payload, nil
 }
 
 func (s *Server) plan(args map[string]any) (any, error) {
@@ -899,6 +908,31 @@ func filterFromArgs(args map[string]any) domain.Filter {
 	}
 }
 
+// maxCompactIssues bounds how many issues one response carries; the summary and
+// count still describe all of them.
+const maxCompactIssues = 10
+
+func compactIssues(issues []domain.DiscoveryIssue) []map[string]any {
+	out := make([]map[string]any, 0, len(issues))
+	for i, issue := range issues {
+		if i == maxCompactIssues {
+			break
+		}
+		entry := map[string]any{"provider": issue.ProviderID, "code": issue.Code, "severity": issue.Severity, "summary": issue.Summary}
+		if issue.Hint != "" {
+			entry["hint"] = issue.Hint
+		}
+		if issue.Listed > 0 {
+			entry["listed"] = issue.Listed
+		}
+		if issue.Retained > 0 {
+			entry["retained"] = issue.Retained
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
 func compactSnapshot(snapshot domain.Snapshot) map[string]any {
 	out := map[string]any{
 		"project":    snapshot.ProjectName,
@@ -910,6 +944,10 @@ func compactSnapshot(snapshot domain.Snapshot) map[string]any {
 		"generated":  snapshot.GeneratedAt.Format(time.RFC3339),
 		"activeIds":  snapshot.ActiveProviderIDs,
 		"recentRuns": compactRuns(snapshot.RecentRuns),
+	}
+	if snapshot.DiscoveryError != "" {
+		out["discoveryWarning"] = snapshot.DiscoveryError
+		out["discoveryIssues"] = len(snapshot.DiscoveryIssues)
 	}
 	if snapshot.Running != nil {
 		out["running"] = compactRun(*snapshot.Running)
