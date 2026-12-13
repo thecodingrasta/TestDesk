@@ -24,9 +24,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
-const { spawn } = require('node:child_process');
 const { buildFixtures } = require('../screenshots/scenarios.cjs');
-const { resolveBrowser } = require('../screenshots/browser.cjs');
+const { launchBrowser, sleep } = require('../screenshots/devtools.cjs');
 const { bridgeSource } = require('../screenshots/bridge.cjs');
 
 const repoRoot = path.resolve(__dirname, '..', '..');
@@ -261,63 +260,7 @@ function layoutChecks(options) {
   return found;
 }
 
-// ---- DevTools client --------------------------------------------------------------
-class Cdp {
-  constructor(url) {
-    this.socket = new WebSocket(url);
-    this.nextId = 1;
-    this.pending = new Map();
-    this.listeners = [];
-    this.opened = new Promise((resolve, reject) => {
-      this.socket.addEventListener('open', resolve, { once: true });
-      this.socket.addEventListener('error', () => reject(new Error('DevTools connection failed')), { once: true });
-    });
-    this.socket.addEventListener('message', (event) => {
-      const message = JSON.parse(event.data);
-      if (message.id && this.pending.has(message.id)) {
-        const { resolve, reject } = this.pending.get(message.id);
-        this.pending.delete(message.id);
-        if (message.error) reject(new Error(`${message.error.message} ${message.error.data || ''}`.trim()));
-        else resolve(message.result);
-      } else if (message.method) {
-        for (const listener of this.listeners) listener(message);
-      }
-    });
-  }
-
-  send(method, params = {}, sessionId) {
-    const id = this.nextId++;
-    this.socket.send(JSON.stringify({ id, method, params, sessionId }));
-    return new Promise((resolve, reject) => this.pending.set(id, { resolve, reject }));
-  }
-
-  on(listener) { this.listeners.push(listener); }
-  close() { this.socket.close(); }
-}
-
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-async function launch(workDir) {
-  const browser = resolveBrowser();
-  if (!fs.existsSync(browser)) throw new Error(`browser not found: ${browser} (set TESTDESK_BROWSER_PATH)`);
-  const profile = path.join(workDir, 'profile');
-  const child = spawn(browser, [
-    '--headless', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
-    '--disable-background-networking', '--allow-file-access-from-files',
-    '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank',
-  ], { stdio: 'ignore' });
-  const portFile = path.join(profile, 'DevToolsActivePort');
-  for (let attempt = 0; attempt < 100 && !fs.existsSync(portFile); attempt += 1) await sleep(100);
-  if (!fs.existsSync(portFile)) {
-    child.kill();
-    throw new Error('the browser did not report a DevTools port');
-  }
-  const [port, endpoint] = fs.readFileSync(portFile, 'utf8').trim().split('\n');
-  const cdp = new Cdp(`ws://127.0.0.1:${port}${endpoint}`);
-  await cdp.opened;
-  return { child, cdp };
-}
-
+// ---- DevTools client: scripts/screenshots/devtools.cjs ----------------------------
 async function evaluate(cdp, sessionId, expression) {
   const result = await cdp.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, sessionId);
   if (result.exceptionDetails) {
@@ -395,7 +338,7 @@ async function main() {
   if (!screens.length) throw new Error(`no screen named ${args.screens.join(', ')}`);
   const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'testdesk-ui-audit-'));
   if (args.shots) fs.mkdirSync(args.shots, { recursive: true });
-  const { child, cdp } = await launch(workDir);
+  const { child, cdp } = await launchBrowser(workDir);
   const fixtures = buildFixtures(new Date());
   let failures = 0;
   let checks = 0;

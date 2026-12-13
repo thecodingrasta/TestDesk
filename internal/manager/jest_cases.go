@@ -292,7 +292,7 @@ func fileCaseResults(test domain.TestCase, name string, results []domain.TestRes
 	if test.Selector == "" || name == "" {
 		return nil
 	}
-	resolve := func(path string) string { return jestPathKey(resolveReportedPath(workingDir, path)) }
+	resolve := reportedPathKeyer(workingDir)
 	want := resolve(test.Selector)
 	// jest-junit builds a name as "{classname} {title}", which leaves a leading
 	// space on a test that is not inside a describe block.

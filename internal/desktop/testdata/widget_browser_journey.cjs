@@ -17,6 +17,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 const { resolveBrowser } = require('../../../scripts/screenshots/browser.cjs');
+const { sandboxFlags } = require('../../../scripts/screenshots/devtools.cjs');
 
 const ASSETS = path.resolve(__dirname, '..', 'assets');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.png': 'image/png', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.woff2': 'font/woff2' };
@@ -191,7 +192,7 @@ function launch(browser, url, profile) {
     fs.writeFileSync(path.join(profile, 'user.js'), FIREFOX_PREFS);
     args = ['--headless', '--no-remote', '--profile', profile, '--width', '380', '--height', '160', url];
   } else {
-    args = ['--headless', '--disable-gpu', '--disable-background-networking', '--no-first-run', '--no-default-browser-check', '--window-size=380,160', `--user-data-dir=${profile}`, url];
+    args = ['--headless', '--disable-gpu', '--disable-background-networking', '--no-first-run', '--no-default-browser-check', ...sandboxFlags(), '--window-size=380,160', `--user-data-dir=${profile}`, url];
   }
   return spawn(browser.path, args, { stdio: 'ignore', detached: process.platform !== 'win32' });
 }

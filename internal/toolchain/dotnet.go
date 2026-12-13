@@ -96,7 +96,7 @@ func ResolveDotNet(env Environment, overrides map[string]string) (DotNetHost, er
 		if root == "" {
 			return DotNetHost{}, false
 		}
-		key := pathKey(root, env.GOOS)
+		key := pathKey(canonicalPath(root), env.GOOS)
 		if _, duplicate := seen[key]; duplicate {
 			return DotNetHost{}, false
 		}
@@ -178,6 +178,16 @@ func listSDKs(env Environment, root string) []string {
 	}
 	sort.Strings(versions)
 	return versions
+}
+
+// canonicalPath returns the real spelling of a directory. One installation can
+// be reached as C:\Users\RUNNER~1\... and C:\Users\runneradmin\... on Windows,
+// or as /var/... and /private/var/... on macOS, and must be counted once.
+func canonicalPath(path string) string {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved
+	}
+	return path
 }
 
 func pathKey(path string, goos string) string {

@@ -2,6 +2,17 @@
 
 This file records user-visible changes and release-process changes. Release steps are in [docs/RELEASING.md](docs/RELEASING.md).
 
+## 1.5a
+
+Fixes for the first full CI run of the 1.50.0 work. The release version is `1.5a`, which plugin manifests and the Windows and macOS bundles carry as `1.5.1` (see [docs/RELEASING.md](docs/RELEASING.md)).
+
+- **Jest results are matched when the project sits behind a symlink.** Jest reports the real path of a test file, and a project opened through a link (macOS keeps temporary folders under `/var`, which points to `/private/var`) names it differently, so every Jest result stayed *unknown*. Result matching now treats the real path under the working directory as the same file. A Jest project in a symlinked folder showed no results on any platform before this.
+- **The .NET SDK check counts one installation once.** `C:\Users\RUNNER~1\...` and `C:\Users\runneradmin\...`, or `/var/...` and `/private/var/...`, are one folder. The "only runtimes are installed in" message listed such a folder twice, and the PATH `dotnet` could be reported under a different spelling than the folder it came from.
+- **Go 1.27.5 and current modules.** The toolchain is 1.27.5, which fixes the standard-library advisories `govulncheck` reported (GO-2026-7038, GO-2026-7049, GO-2026-7051 and GO-2026-7052). Wails is 2.17.1, which stops child frames from reaching the privileged IPC bridge on Linux, and `golang.org/x/net` is 0.65.0, `golang.org/x/sys` 0.51.0, `golang.org/x/crypto` 0.61.0 and `golang.org/x/text` 0.45.0.
+- **GitHub Actions** are updated and pinned to commit SHAs: `actions/setup-go` 7.1.0, `actions/setup-node` 7.2.0, `actions/setup-dotnet` 6.1.0 and `github/codeql-action` 4.39.6.
+- **Screenshots and the layout audit size the page over the DevTools protocol.** The screenshot check sized the browser window, and the page inside it came out smaller by the width of the browser frame, which differs between systems (the startup card measured 544 × 235 on Windows and 560 × 243 on macOS instead of 560 × 330). Both scripts now share one launcher in `scripts/screenshots/devtools.cjs` and set the page size exactly.
+- **The browser scripts report why a browser did not start.** On the Ubuntu runner the layout audit got no DevTools port and printed nothing else. A browser that exits or stays silent now reports its exit code and what it printed. The likely cause is Chromium's sandbox, which cannot run as root and can be blocked on Ubuntu 24.04, so on Linux CI or as root the scripts start it without the sandbox (they open only this repository's fixture pages). This is unconfirmed until the Ubuntu job runs.
+
 ## 1.50.0
 
 - **TestDesk no longer forces itself above other windows.** Saving any preference, including dragging the live output panel while tests ran, applied the stay-on-top setting to whichever window was open, so the manager could end up above every other application. Only the compact controller can be kept on top now, and the setting is named **Keep controller on top**.

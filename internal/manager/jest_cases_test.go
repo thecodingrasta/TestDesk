@@ -121,6 +121,46 @@ func TestJestCaseOutcomeMatchesByFileAndNameOnly(t *testing.T) {
 	}
 }
 
+// Jest reports the real path of a test file. A project opened through a
+// symlink (macOS keeps temp folders under /var, which links to /private/var)
+// names the same file differently, and every result used to stay unsettled.
+func TestResultsReportedThroughTheRealPathStillSettleTheirTests(t *testing.T) {
+	// The temporary folder may itself be behind a link, as it is on macOS.
+	realRoot, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	linkRoot := filepath.Join(t.TempDir(), "linked")
+	if err := os.Symlink(realRoot, linkRoot); err != nil {
+		t.Skipf("symlinks are not available here: %v", err)
+	}
+	file := filepath.Join("src", "a.test.js")
+	// The catalog may hold either spelling, and so may the report.
+	for _, selectorRoot := range []string{realRoot, linkRoot} {
+		for _, reportedRoot := range []string{realRoot, linkRoot} {
+			test := domain.TestCase{Selector: filepath.Join(selectorRoot, file), JestTestName: "math add adds"}
+			results := []domain.TestResult{{Name: "math add adds", File: filepath.Join(reportedRoot, file), Status: domain.StatusPassed}}
+			label := "selector in " + filepath.Base(selectorRoot) + ", report in " + filepath.Base(reportedRoot)
+			if status, _, _, ok := jestCaseOutcome(test, results, linkRoot); !ok || status != domain.StatusPassed {
+				t.Errorf("%s: jestCaseOutcome = %s ok=%t, want passed", label, status, ok)
+			}
+			if status, _, _, ok := jestFileOutcome(test, results, linkRoot); !ok || status != domain.StatusPassed {
+				t.Errorf("%s: jestFileOutcome = %s ok=%t, want passed", label, status, ok)
+			}
+			if ok, status := jestResultStatus(test, results, linkRoot); !ok || status != domain.StatusPassed {
+				t.Errorf("%s: jestResultStatus = %s ok=%t, want passed", label, status, ok)
+			}
+		}
+	}
+	test := domain.TestCase{Selector: filepath.Join(realRoot, file), JestTestName: "math add adds"}
+
+	// A file that only shares a name prefix with the real directory is a different file.
+	other := []domain.TestResult{{Name: "math add adds", File: realRoot + "-other" + string(filepath.Separator) + file, Status: domain.StatusPassed}}
+	if _, _, _, ok := jestCaseOutcome(test, other, linkRoot); ok {
+		t.Error("a sibling directory with a longer name must not match")
+	}
+}
+
 func TestJestCasePatternSelectsExactlyOneNameWhateverItContains(t *testing.T) {
 	names := []string{"plain", "has (parens) and [brackets]", "a+b*c?", "^caret$ and | pipe", `back\slash`, "dot.dot", "table 2 + 3 equals", "日本語 naïve"}
 	for _, name := range names {

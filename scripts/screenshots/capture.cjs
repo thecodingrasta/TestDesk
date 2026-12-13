@@ -8,7 +8,7 @@
 // How it works: each shot loads the real desktop UI (internal/desktop/assets/index.html
 // and app.js) from disk. A fixture bridge replaces the Go backend (window.go.desktop.App),
 // the shot's steps drive the same functions a user would reach, and a headless Chromium-family
-// browser writes a PNG at the shot's window size. No server, no npm packages, no Wails build.
+// browser, driven over the DevTools protocol, writes a PNG at the shot's size. No server, no npm packages, no Wails build.
 //
 // Requires a Chromium-family browser: the Playwright headless shell, Chrome or Chromium are
 // found automatically (scripts/screenshots/browser.cjs), or set TESTDESK_BROWSER_PATH.
@@ -17,15 +17,13 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
-const { spawnSync } = require('node:child_process');
 const { buildFixtures, SHOTS } = require('./scenarios.cjs');
-const { resolveBrowser } = require('./browser.cjs');
+const { launchBrowser, sleep } = require('./devtools.cjs');
 const { bridgeSource } = require('./bridge.cjs');
 
 const repoRoot = path.resolve(__dirname, '..', '..');
 const assetsDir = path.join(repoRoot, 'internal', 'desktop', 'assets');
 const outDir = path.join(repoRoot, 'docs', 'assets', 'screenshots');
-const browserPath = resolveBrowser();
 const SCALE = Number(process.env.TESTDESK_SHOT_SCALE || 2);
 
 function parseArgs(argv) {
@@ -62,72 +60,89 @@ window.addEventListener('load', () => setTimeout(async () => {
   return html;
 }
 
-function browserArgs(shot, htmlPath, workDir, extra) {
-  return [
-    '--headless',
-    '--disable-gpu',
-    '--no-first-run',
-    '--disable-background-networking',
-    // 2x device pixels keep text and borders sharp on high-DPI screens. The CSS layout is
-    // unchanged, so the same screen is rendered at twice the resolution.
-    `--force-device-scale-factor=${SCALE}`,
-    `--window-size=${shot.width},${shot.height}`,
-    `--user-data-dir=${path.join(workDir, 'profile')}`,
-    '--virtual-time-budget=6000',
-    ...extra,
-    pathToFileURL(htmlPath).href,
-  ];
-}
-
-// Returns stdout and the browser's console lines (written to stderr with logging on).
-function runBrowser(args) {
-  const result = spawnSync(browserPath, args, { encoding: 'utf8', timeout: 90000, maxBuffer: 20 * 1024 * 1024 });
-  if (result.error) throw new Error(result.error.message);
-  if (result.status !== 0) throw new Error(`The browser exited ${result.status}\n${result.stderr}`);
-  const consoleLines = (result.stderr || '').split('\n').filter((line) => /CONSOLE/.test(line)).join('\n');
-  return { dom: result.stdout, console: consoleLines };
-}
-
-// A shot only counts when its steps finished. The DOM dump carries the markers that
-// the scenario sets on <body>, so a failed step stops the run instead of producing a
-// screenshot of a half-navigated screen.
-function assertScenarioCompleted(shot, run) {
-  const body = /<body[^>]*>/.exec(run.dom);
-  const error = /data-shot-error="([^"]*)"/.exec(run.dom);
-  if (error) throw new Error(`${shot.name}: scenario step failed: ${error[1].replace(/&#10;/g, '\n')}\n${run.console}`);
-  if (!/data-shot-ready="true"/.test(run.dom)) {
-    const preview = run.dom.slice(0, 600).replace(/\s+/g, ' ');
-    throw new Error(`${shot.name}: scenario did not finish before the capture budget. body: ${body ? body[0] : 'missing'}\ndom(${run.dom.length} chars): ${preview}\n${run.console}`);
+// A shot only counts when its steps finished. The scenario marks <body> when it is done or
+// when a step threw, so a failed step stops the run instead of producing a screenshot of a
+// half-navigated screen.
+async function waitForScenario(shot, evaluate, consoleLines) {
+  const deadline = Date.now() + 60000;
+  while (Date.now() < deadline) {
+    const state = await evaluate('(() => { const b = document.body; return b ? { error: b.dataset.shotError || "", ready: b.dataset.shotReady === "true" } : { error: "", ready: false }; })()');
+    if (state.error) throw new Error(`${shot.name}: scenario step failed: ${state.error}\n${consoleLines.join('\n')}`);
+    if (state.ready) return;
+    await sleep(100);
   }
+  throw new Error(`${shot.name}: scenario did not finish within 60s\n${consoleLines.join('\n')}`);
 }
 
-function renderShot(shot, fixtures, outPath, workDir) {
+// The viewport is set through the protocol, so the page is exactly the shot's size whichever
+// browser, headless mode or operating system renders it. The window-size flag cannot promise
+// that: it sizes the outer window, and the browser frame takes a different share of it on each.
+async function renderShot(cdp, shot, fixtures, outPath, workDir) {
   const htmlPath = path.join(workDir, `${shot.name}.html`);
   fs.writeFileSync(htmlPath, buildHtml(shot, fixtures));
-  assertScenarioCompleted(shot, runBrowser(browserArgs(shot, htmlPath, workDir, ['--dump-dom', '--enable-logging=stderr', '--v=0'])));
-  runBrowser(browserArgs(shot, htmlPath, workDir, [`--screenshot=${outPath}`]));
+  const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
+  const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
+  const consoleLines = [];
+  cdp.on((message) => {
+    if (message.sessionId !== sessionId) return;
+    if (message.method === 'Runtime.exceptionThrown') consoleLines.push(`CONSOLE ${message.params.exceptionDetails.exception?.description || message.params.exceptionDetails.text}`);
+    if (message.method === 'Runtime.consoleAPICalled' && message.params.type === 'error') consoleLines.push(`CONSOLE ${message.params.args.map((arg) => arg.value || arg.description).join(' ')}`);
+  });
+  const send = (method, params) => cdp.send(method, params, sessionId);
+  const evaluate = async (expression) => {
+    const result = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+    if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text);
+    return result.result.value;
+  };
+  try {
+    await send('Page.enable');
+    await send('Runtime.enable');
+    // 2x device pixels keep text and borders sharp on high-DPI screens. The CSS layout is
+    // unchanged, so the same screen is rendered at twice the resolution.
+    await send('Emulation.setDeviceMetricsOverride', { width: shot.width, height: shot.height, deviceScaleFactor: SCALE, mobile: false });
+    await send('Page.navigate', { url: pathToFileURL(htmlPath).href });
+    await waitForScenario(shot, evaluate, consoleLines);
+    // Let transitions and the progress animation settle before the picture is taken.
+    await sleep(600);
+    const image = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
+    fs.writeFileSync(outPath, Buffer.from(image.data, 'base64'));
+  } finally {
+    await cdp.send('Target.closeTarget', { targetId }).catch(() => {});
+  }
   if (!fs.existsSync(outPath) || fs.statSync(outPath).size === 0) throw new Error(`${shot.name}: no image written`);
 }
 
-function main() {
+async function main() {
   const args = parseArgs(process.argv.slice(2));
-  if (!fs.existsSync(browserPath)) throw new Error(`browser not found: ${browserPath} (set TESTDESK_BROWSER_PATH)`);
   const shots = SHOTS.filter((s) => !args.only || s.name === args.only);
   if (!shots.length) throw new Error(`no shot named ${args.only}`);
 
   const destination = args.check ? fs.mkdtempSync(path.join(os.tmpdir(), 'testdesk-shots-')) : outDir;
   fs.mkdirSync(destination, { recursive: true });
   const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'testdesk-shot-work-'));
+  const { child, cdp } = await launchBrowser(workDir);
   try {
     const fixtures = buildFixtures(new Date());
     for (const shot of shots) {
       const outPath = path.join(destination, `${shot.name}.png`);
-      renderShot(shot, fixtures, outPath, workDir);
+      await renderShot(cdp, shot, fixtures, outPath, workDir);
       console.log(`${shot.name}: ${outPath}`);
     }
   } finally {
-    fs.rmSync(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    cdp.close();
+    // The browser keeps its profile open until it has exited, and Windows will not delete an open file.
+    const exited = new Promise((resolve) => child.once('exit', resolve));
+    child.kill();
+    await Promise.race([exited, sleep(5000)]);
+    try {
+      fs.rmSync(workDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+    } catch (error) {
+      console.warn(`could not remove ${workDir}: ${error.code}`);
+    }
   }
 }
 
-main();
+main().catch((error) => {
+  console.error(error.message);
+  process.exit(1);
+});

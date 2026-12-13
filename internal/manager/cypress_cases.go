@@ -296,13 +296,34 @@ func cypressCaseOutcome(test domain.TestCase, results []domain.TestResult, worki
 	if ok || !hasTag(test, "skipped") {
 		return status, message, duration, ok
 	}
-	want := jestPathKey(resolveReportedPath(workingDir, test.Selector))
+	keyOf := reportedPathKeyer(workingDir)
+	want := keyOf(test.Selector)
 	for _, result := range results {
-		if result.File != "" && jestPathKey(resolveReportedPath(workingDir, result.File)) == want {
+		if result.File != "" && keyOf(result.File) == want {
 			return domain.StatusSkipped, "", 0, true
 		}
 	}
 	return domain.StatusUnknown, "", 0, false
+}
+
+// reportedPathKeyer returns a function that gives every spelling of one test
+// file the same key. A runner may report the real path of a file (macOS
+// /private/var/...) while the project is opened through a symlink (/var/...),
+// so a path under the real working directory is rewritten onto the one that was
+// given. The directory is resolved once, not once per result.
+func reportedPathKeyer(workingDir string) func(string) string {
+	givenKey := jestPathKey(workingDir)
+	realKey := givenKey
+	if real, err := filepath.EvalSymlinks(workingDir); err == nil {
+		realKey = jestPathKey(real)
+	}
+	return func(path string) string {
+		key := jestPathKey(resolveReportedPath(workingDir, path))
+		if realKey != givenKey && (key == realKey || strings.HasPrefix(key, realKey+string(filepath.Separator))) {
+			return givenKey + key[len(realKey):]
+		}
+		return key
+	}
 }
 
 func resolveReportedPath(workingDir, path string) string {

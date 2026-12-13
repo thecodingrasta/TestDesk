@@ -31,6 +31,22 @@ func installation(t *testing.T, root string, sdks ...string) string {
 	return root
 }
 
+// sameDirectory compares two spellings of one directory. The PATH candidate is
+// resolved to its real location, while a test directory may be spelled through
+// an 8.3 short name (Windows) or a symlink such as /var (macOS).
+func sameDirectory(t *testing.T, got, want string) bool {
+	t.Helper()
+	realGot, err := filepath.EvalSymlinks(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	realWant, err := filepath.EvalSymlinks(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.EqualFold(realGot, realWant)
+}
+
 func testEnvironment(home string, pathRoot string, vars map[string]string) Environment {
 	env := OSEnvironment()
 	env.GOOS = "windows"
@@ -70,7 +86,7 @@ func TestWorkingPathIsNeverOverridden(t *testing.T) {
 	env := testEnvironment(filepath.Join(base, "home"), onPath, nil)
 
 	host, err := ResolveDotNet(env, nil)
-	if err != nil || !strings.EqualFold(host.Root, onPath) {
+	if err != nil || !sameDirectory(t, host.Root, onPath) {
 		t.Fatalf("host = %+v, err = %v; a PATH dotnet that has an SDK must be kept", host, err)
 	}
 }
@@ -107,7 +123,7 @@ func TestMissingSDKReportsWhereOnlyRuntimesWereFound(t *testing.T) {
 		t.Fatalf("error %T is not an SDK-missing error", err)
 	}
 	var missing *SDKMissingError
-	if !errors.As(err, &missing) || len(missing.RuntimeOnly) != 1 {
+	if !errors.As(err, &missing) || len(missing.RuntimeOnly) != 1 || !sameDirectory(t, missing.RuntimeOnly[0], runtimeOnly) {
 		t.Fatalf("runtime-only roots not reported: %+v", missing)
 	}
 	summary, hint := DescribeSDKMissing(err)

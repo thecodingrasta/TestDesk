@@ -30,7 +30,7 @@ The inventory is the union of runtime imports listed for Windows amd64, Linux am
 | `github.com/samber/lo` | `v1.49.1` | [LICENSE](third_party/licenses/github.com__samber__lo/LICENSE) |
 | `github.com/tkrajina/go-reflector` | `v0.5.8` | [LICENSE.txt](third_party/licenses/github.com__tkrajina__go-reflector/LICENSE.txt) |
 | `github.com/wailsapp/go-webview2` | `v1.0.22` | [LICENSE](third_party/licenses/github.com__wailsapp__go-webview2/LICENSE) |
-| `github.com/wailsapp/wails/v2` | `v2.17.0` | [LICENSE](third_party/licenses/github.com__wailsapp__wails__v2/LICENSE) |
-| `golang.org/x/net` | `v0.62.0` | [LICENSE](third_party/licenses/golang.org__x__net/LICENSE), [PATENTS](third_party/licenses/golang.org__x__net/PATENTS) |
-| `golang.org/x/sys` | `v0.49.0` | [LICENSE](third_party/licenses/golang.org__x__sys/LICENSE), [PATENTS](third_party/licenses/golang.org__x__sys/PATENTS) |
-| `golang.org/x/text` | `v0.43.0` | [LICENSE](third_party/licenses/golang.org__x__text/LICENSE), [PATENTS](third_party/licenses/golang.org__x__text/PATENTS) |
+| `github.com/wailsapp/wails/v2` | `v2.17.1` | [LICENSE](third_party/licenses/github.com__wailsapp__wails__v2/LICENSE) |
+| `golang.org/x/net` | `v0.65.0` | [LICENSE](third_party/licenses/golang.org__x__net/LICENSE), [PATENTS](third_party/licenses/golang.org__x__net/PATENTS) |
+| `golang.org/x/sys` | `v0.51.0` | [LICENSE](third_party/licenses/golang.org__x__sys/LICENSE), [PATENTS](third_party/licenses/golang.org__x__sys/PATENTS) |
+| `golang.org/x/text` | `v0.45.0` | [LICENSE](third_party/licenses/golang.org__x__text/LICENSE), [PATENTS](third_party/licenses/golang.org__x__text/PATENTS) |

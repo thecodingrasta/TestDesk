@@ -1,10 +1,7 @@
 package manager
 
 import (
-	"path/filepath"
 	"reflect"
-	"runtime"
-	"strings"
 
 	"github.com/thecodingrasta/testdesk/internal/config"
 	"github.com/thecodingrasta/testdesk/internal/domain"
@@ -19,17 +16,7 @@ func jestResultStatus(test domain.TestCase, results []domain.TestResult, working
 	if test.Selector == "" || len(results) == 0 {
 		return false, domain.StatusUnknown
 	}
-	resolve := func(path string) string {
-		path = filepath.FromSlash(path)
-		if !filepath.IsAbs(path) {
-			path = filepath.Join(workingDir, path)
-		}
-		path = filepath.Clean(path)
-		if runtime.GOOS == "windows" {
-			path = strings.ToLower(path)
-		}
-		return path
-	}
+	resolve := reportedPathKeyer(workingDir)
 	expected := resolve(test.Selector)
 	status := domain.StatusSkipped
 	for _, result := range results {
@@ -60,17 +47,7 @@ func jestFileOutcome(test domain.TestCase, results []domain.TestResult, workingD
 	if test.Selector == "" {
 		return domain.StatusUnknown, "", 0, false
 	}
-	resolve := func(path string) string {
-		path = filepath.FromSlash(strings.ReplaceAll(path, `\`, "/"))
-		if !filepath.IsAbs(path) {
-			path = filepath.Join(workingDir, path)
-		}
-		path = filepath.Clean(path)
-		if runtime.GOOS == "windows" {
-			path = strings.ToLower(path)
-		}
-		return path
-	}
+	resolve := reportedPathKeyer(workingDir)
 	want := resolve(test.Selector)
 	status := domain.StatusUnknown
 	var message string

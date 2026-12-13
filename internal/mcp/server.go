@@ -17,7 +17,7 @@ import (
 	"github.com/thecodingrasta/testdesk/internal/manager"
 )
 
-const serverVersion = "1.50.0"
+const serverVersion = "1.5a"
 
 type Server struct {
 	mu             sync.RWMutex
