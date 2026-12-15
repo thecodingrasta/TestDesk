@@ -69,11 +69,13 @@ function fixtureHtml() {
 window.addEventListener('load', () => setTimeout(async () => {
   const record = value => { fetch('/result', { method: 'POST', body: JSON.stringify(value) }); };
   try {
+    // Fonts differ by system, so a box can overshoot its parent by a fraction of a pixel (0.02px was seen on Linux). A real overflow is whole pixels.
+    const SLACK = 1;
     const startup = root => ({configured:true, projectRoot:root, projectName:root === 'A' ? 'Alpha' : 'Beta', ui:{widgetSize:'small',widgetMode:'always'}});
-    const makeSnapshot = root => ({running:{id:root,currentIndex:0,total:1,passed:0,failed:0,items:[{status:'running',testName:'Test '+root}]},recentRuns:[],queuedCount:0});
+    const makeSnapshot = root => ({running:{id:root,currentIndex:0,total:1,passed:0,failed:0,items:[{status:'running',testName:'Test '+root}]},recentRuns:[],queuedCount:0,testCount:0,catalogRevision:0});
     let root = 'A'; let fail = false; let hangSnapshot = false; let releaseSnapshot; let hangProjects = false; let releaseProjects; let hangStartup = false; let releaseStartup; const controls = [];
     const projects = [{root:'A',name:'Alpha',active:true},{root:'B',name:'Beta',active:true}];
-    window.go = {desktop:{App:{Snapshot:async()=>{if(fail) throw Error('fixture disconnected'); if(hangSnapshot) return new Promise(resolve => {releaseSnapshot=resolve}); return makeSnapshot(root)},Startup:()=>hangStartup ? new Promise(resolve => {releaseStartup=resolve}) : Promise.resolve(startup(root)),ActiveProjects:()=>hangProjects ? new Promise(resolve => {releaseProjects=resolve}) : Promise.resolve(projects),ApplyWidgetVisibility:async()=>{},Control:async(action)=>{controls.push({root,action})},SwitchProject:async(next)=>{root=next; return {startup:startup(root),snapshot:makeSnapshot(root)}}}}};
+    window.go = {desktop:{App:{Overview:async()=>{if(fail) throw Error('fixture disconnected'); if(hangSnapshot) return new Promise(resolve => {releaseSnapshot=resolve}); return makeSnapshot(root)},Startup:()=>hangStartup ? new Promise(resolve => {releaseStartup=resolve}) : Promise.resolve(startup(root)),ActiveProjects:()=>hangProjects ? new Promise(resolve => {releaseProjects=resolve}) : Promise.resolve(projects),ApplyWidgetVisibility:async()=>{},Control:async(action)=>{controls.push({root,action})},SwitchProject:async(next)=>{root=next; return {startup:startup(root),snapshot:makeSnapshot(root)}}}}};
     startupState = startup(root); activeProjects = projects; acceptSnapshot(makeSnapshot(root));
     document.getElementById('app').style.width = '380px';
     applyMode('compact'); renderCompactProjects();
@@ -88,7 +90,8 @@ window.addEventListener('load', () => setTimeout(async () => {
     const count = document.getElementById('widgetPassed').textContent;
     const heading = document.querySelector('.widget-heading').getBoundingClientRect();
     const badge = document.getElementById('widgetState').getBoundingClientRect();
-    const badgeVisible = badge.left >= heading.left && badge.right <= heading.right && badge.width > 0;
+    const geometry = { heading: [heading.left, heading.right], badge: [badge.left, badge.right], staleBadge: [], font: getComputedStyle(document.body).fontFamily };
+    const badgeVisible = badge.left >= heading.left - SLACK && badge.right <= heading.right + SLACK && badge.width > 0;
     fail = false; await refresh(false);
     const recovered = document.getElementById('widgetStateLabel').textContent;
     const select = document.getElementById('compactProjectSelect'); select.value = 'B'; select.dispatchEvent(new Event('change',{bubbles:true}));
@@ -118,7 +121,8 @@ window.addEventListener('load', () => setTimeout(async () => {
     const unknownProjects = Array.from(select.options).every(option => option.textContent.includes('unknown'));
     const warningRect = warning.getBoundingClientRect();
     const staleBadgeRect = document.getElementById('widgetState').getBoundingClientRect();
-    const staleIndicatorsVisible = warningRect.left >= heading.left && staleBadgeRect.right <= heading.right && warningRect.width > 0;
+    geometry.staleBadge = [staleBadgeRect.left, staleBadgeRect.right]; geometry.warning = [warningRect.left, warningRect.right];
+    const staleIndicatorsVisible = warningRect.left >= heading.left - SLACK && staleBadgeRect.right <= heading.right + SLACK && warningRect.width > 0;
     hangProjects = false; releaseProjects(projects);
     await new Promise(resolve => setTimeout(resolve,20));
     const projectsRecovered = warning.classList.contains('hidden') && Array.from(select.options).every(option => option.textContent.includes('active'));
@@ -134,7 +138,7 @@ window.addEventListener('load', () => setTimeout(async () => {
     const managerUnavailable = !document.getElementById('managerStatusUnavailable').classList.contains('hidden') && document.getElementById('runPanel').textContent.includes('Status unavailable') && document.getElementById('queueCount').textContent === '—';
     hangSnapshot = false; releaseSnapshot(makeSnapshot(root)); await pendingSnapshot;
     const managerRecovered = document.getElementById('managerStatusUnavailable').classList.contains('hidden') && document.getElementById('runPanel').textContent.includes('Test A');
-    record({idleProjectHidden,twoActiveProjectsVisible,before,unavailable,hidden,count,badgeVisible,recovered,selected,title,controls,queued,queuedTitle,trackingQueued,paused,terminal,trackingFinished,projectsUnavailable,unknownProjects,staleIndicatorsVisible,projectsRecovered,startupDoesNotBlock,startupRecovered,managerUnavailable,managerRecovered});
+    record({geometry,idleProjectHidden,twoActiveProjectsVisible,before,unavailable,hidden,count,badgeVisible,recovered,selected,title,controls,queued,queuedTitle,trackingQueued,paused,terminal,trackingFinished,projectsUnavailable,unknownProjects,staleIndicatorsVisible,projectsRecovered,startupDoesNotBlock,startupRecovered,managerUnavailable,managerRecovered});
   } catch (error) { record({error:String(error),stack:error.stack}); }
 },0));
 </script>`;
@@ -219,9 +223,9 @@ async function journey(browser) {
     ]);
     assert.equal(launchError, undefined, launchError?.message);
     assert.ok(raw, `${browser.name}: the page never reported back (${browser.path})`);
-    const observed = JSON.parse(raw);
+    const { geometry, ...observed } = JSON.parse(raw);
     assert.equal(observed.error, undefined, observed.stack);
-    assert.deepEqual(observed, EXPECTED, `${browser.name} observed something different`);
+    assert.deepEqual(observed, EXPECTED, `${browser.name} observed something different. Measured boxes in CSS pixels: ${JSON.stringify(geometry)}`);
     console.log(`${browser.name}: ${browser.path}\n  every check passed`);
   } finally {
     stop(child);

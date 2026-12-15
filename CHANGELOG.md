@@ -2,6 +2,14 @@
 
 This file records user-visible changes and release-process changes. Release steps are in [docs/RELEASING.md](docs/RELEASING.md).
 
+## 1.5b
+
+Fixes for the second full CI run of the 1.50.0 work. The release version is `1.5b`, which plugin manifests and the Windows and macOS bundles carry as `1.5.2`.
+
+- **The Coverage run no longer fails when Maven Central refuses a download.** The runner got HTTP 429 (too many requests) for JUnit, so the Maven and Gradle corpus tests failed on a network error. `scripts/warm_java_fixtures.sh` now builds both corpus projects once before the tests, in a throwaway copy, and retries a refused download with a growing pause. It fails loudly when a tool is missing or a build never ran its tests. The CI real-provider job runs it on Linux and macOS, and both workflows cache `~/.m2` and `~/.gradle` between runs.
+- **The widget journey allows a sub-pixel difference.** Firefox on Linux placed the status badge 0.02px past the heading, which failed the visibility check although nothing is clipped. The check allows 1px and still fails on a real overflow, and a failure now prints the measured boxes in CSS pixels.
+- **The widget no longer grows the WebView by gigabytes after a project switch.** Switching project from the widget cleared the held test list, and only the manager view refilled it. Each 1.2 s poll from the widget then fetched the whole catalogue (about 10 MB for 15,000 tests) and discarded it. The renderer grew by 12-40 MB a second up to about 4 GB, and the backend used about 15% of a core serialising it. Every poll now fetches the lean overview, and only the manager fetches the test list, once, when its count shows the held list is stale. With 15,000 tests the switched widget now writes under 1 KB a second to the window, and the renderer stays at about 100 MB.
+
 ## 1.5a
 
 Fixes for the first full CI run of the 1.50.0 work. The release version is `1.5a`, which plugin manifests and the Windows and macOS bundles carry as `1.5.1` (see [docs/RELEASING.md](docs/RELEASING.md)).

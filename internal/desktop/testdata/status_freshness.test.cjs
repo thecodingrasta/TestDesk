@@ -116,7 +116,7 @@ test('a failed poll marks status unavailable and a later poll restores it', asyn
     catalogueTests: [], activeProjects: [], lastWidgetVisibilityState: false,
     console: { error() {} },
     call: async method => {
-      if (method === 'Snapshot') {
+      if (method === 'Overview') {
         if (fail) throw new Error('disconnected');
         return { running: null, recentRuns: [] };
       }
@@ -150,7 +150,7 @@ test('an old project polling failure does not mark the new project unavailable',
     refreshInFlight: false, activeProjectsInFlight: false, activeProjectsRefreshFailed: false, lastActiveProjectsUpdate: 0,
     frontendLoadingOperations: new Set(), projectSwitchGeneration: 0,
     catalogueTests: [], activeProjects: [], lastWidgetVisibilityState: false,
-    console: { error() {} }, call: method => method === 'Snapshot' ? oldSnapshot : Promise.resolve([]),
+    console: { error() {} }, call: method => method === 'Overview' ? oldSnapshot : Promise.resolve([]),
     renderCompactProjects() {}, renderPlayer() {}, runIsActive: () => false
   };
   vm.runInNewContext(source.slice(acceptStart, acceptEnd) + '\n' + source.slice(refreshStart, refreshEnd), context);
@@ -178,7 +178,7 @@ test('a stalled visibility update does not stop subsequent status polls', async 
     catalogueTests: [], activeProjects: [], lastWidgetVisibilityState: null,
     console: { error() {} },
     call: method => {
-      if (method === 'Snapshot') return Promise.resolve({ running: { id: String(++snapshots) }, recentRuns: [] });
+      if (method === 'Overview') return Promise.resolve({ running: { id: String(++snapshots) }, recentRuns: [] });
       if (method === 'ActiveProjects') return Promise.resolve([]);
       if (method === 'ApplyWidgetVisibility') return new Promise(() => {});
       throw new Error(`Unexpected call: ${method}`);
@@ -209,7 +209,7 @@ test('a stalled project list does not stop snapshots and late old-project data i
     frontendLoadingOperations: new Set(), projectSwitchGeneration: 0,
     catalogueTests: [], activeProjects: [], console: { error() {} },
     call: method => {
-      if (method === 'Snapshot') return Promise.resolve({ running: { id: String(++snapshots) }, recentRuns: [] });
+      if (method === 'Overview') return Promise.resolve({ running: { id: String(++snapshots) }, recentRuns: [] });
       if (method === 'ActiveProjects') { projectCalls++; return pendingProjects; }
       throw new Error(`Unexpected call: ${method}`);
     },
@@ -237,14 +237,14 @@ test('stalled manager startup metadata does not block snapshots or overwrite a n
   let resolveStartup;
   const pendingStartup = new Promise(resolve => { resolveStartup = resolve; });
   const context = {
-    Date, lastStatusUpdate: 0, statusRefreshFailed: false, snapshot: null,
+    Date, lastStatusUpdate: 0, statusRefreshFailed: false, snapshot: null, controlSettleUntil: 0, recordPauseState() {},
     startupState: { configured: true, projectRoot: 'old' }, mode: 'manager', refreshInFlight: false,
     startupRefreshInFlight: false, activeProjectsInFlight: false, lastActiveProjectsUpdate: Date.now(), activeProjectsRefreshFailed: false,
-    frontendLoadingOperations: new Set(), projectSwitchGeneration: 0, catalogueTests: [], activeProjects: [],
+    frontendLoadingOperations: new Set(), projectSwitchGeneration: 0, catalogueTests: [], catalogueRevision: 0, activeProjects: [],
     console: { error() {} },
     call: method => {
       if (method === 'Startup') { startupCalls++; return pendingStartup; }
-      if (method === 'Snapshot') return Promise.resolve({ running: { id: String(++snapshots) }, recentRuns: [], tests: [] });
+      if (method === 'Overview') return Promise.resolve({ running: { id: String(++snapshots) }, recentRuns: [], testCount: 0 });
       if (method === 'ActiveProjects') return Promise.resolve([]);
       throw new Error(`Unexpected call: ${method}`);
     },
@@ -255,6 +255,7 @@ test('stalled manager startup metadata does not block snapshots or overwrite a n
   assert.equal(completed, true, 'startup metadata blocked status refresh');
   await context.refresh(true);
   assert.equal(snapshots, 2);
+  assert.equal(context.statusRefreshFailed, false);
   assert.equal(startupCalls, 1, 'stalled startup calls must remain bounded');
   context.projectSwitchGeneration++;
   context.startupState = { configured: true, projectRoot: 'new' };

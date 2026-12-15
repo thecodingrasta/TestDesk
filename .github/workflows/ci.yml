@@ -150,6 +150,19 @@ jobs:
           foreach ($name in @('PATH', 'LIB', 'LIBPATH', 'INCLUDE')) {
             "$name=$([Environment]::GetEnvironmentVariable($name))" >> $env:GITHUB_ENV
           }
+      # Maven Central answers shared runners with HTTP 429 when its address is busy. The cache keeps the
+      # downloaded JUnit and plugins between runs, and the warm-up step retries a refused download so
+      # the corpus tests start with everything local (scripts/warm_java_fixtures.sh).
+      - name: Cache Maven and Gradle downloads
+        if: runner.os != 'Windows'
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            ~/.m2/repository
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: java-corpus-${{ runner.os }}-${{ hashFiles('internal/manager/testdata/corpus/java-*/pom.xml', 'internal/manager/testdata/corpus/java-*/build.gradle.kts', 'internal/manager/testdata/corpus/java-*/settings.gradle.kts') }}
+          restore-keys: java-corpus-${{ runner.os }}-
       - name: Prepare isolated provider fixtures
         shell: bash
         run: |
@@ -160,6 +173,10 @@ jobs:
           java -version
           mvn --version
           gradle --version
+      - name: Download the Java corpus dependencies
+        if: runner.os != 'Windows'
+        shell: bash
+        run: bash scripts/warm_java_fixtures.sh
           npm install --global npm@11.6.2 --ignore-scripts --no-fund
           python scripts/prepare_provider_tests.py --root "$RUNNER_TEMP/testdesk-providers"
           echo "$RUNNER_TEMP/testdesk-providers/node/node_modules/.bin" >> "$GITHUB_PATH"

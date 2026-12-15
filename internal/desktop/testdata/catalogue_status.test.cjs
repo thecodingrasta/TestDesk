@@ -73,6 +73,62 @@ test('polling refetches the whole catalogue only when the tests themselves chang
   assert.equal(context.lastTestsRenderKey, '');
 });
 
+// refresh() is the 1.2 s poll. It runs against a fake backend with the views stubbed out.
+function pollContext(mode, testCount) {
+  const calls = [];
+  const tests = Array.from({ length: testCount }, (_, index) => ({ id: `t${index}` }));
+  const context = {
+    mode, catalogueTests: [], catalogueRevision: 0, projectSwitchGeneration: 0, lastTestsRenderKey: '',
+    refreshInFlight: false, statusRefreshFailed: false, frontendLoadingOperations: new Set(),
+    startupState: { configured: true }, snapshot: null, calls, console,
+    call: async (method) => {
+      calls.push(method);
+      if (method === 'Overview') return { testCount, catalogRevision: 1 };
+      if (method === 'Snapshot') return { testCount, catalogRevision: 1, tests: tests.map((entry) => ({ ...entry })) };
+      if (method === 'TestStatuses') return { revision: 1, statuses: [] };
+      throw new Error(`unexpected call ${method}`);
+    },
+    acceptSnapshot: (next) => { context.snapshot = next; },
+    refreshStartup: () => {}, refreshActiveProjects: () => {}, renderPlayer: () => {}, renderCompactProjects: () => {},
+    renderManager: () => {}, showCatalogueLoader: () => {}, hideCatalogueLoader: () => {},
+  };
+  vm.runInNewContext(between('async function refresh(', '\nasync function refreshStartup('), context);
+  return context;
+}
+
+test('the widget poll never fetches the test list, even when none is held after a project switch', async () => {
+  // A switch from the widget clears the held list. The widget does not show it, so
+  // each poll must stay the lean Overview instead of the whole catalogue.
+  for (const mode of ['compact', 'settings', 'setup']) {
+    const context = pollContext(mode, 15000);
+    for (let poll = 0; poll < 5; poll += 1) await context.refresh(false);
+    assert.deepEqual(context.calls, Array(5).fill('Overview'), `${mode} polls`);
+    assert.equal(context.catalogueTests.length, 0);
+  }
+});
+
+test('the manager fetches the test list once, keeps it, and then polls the Overview only', async () => {
+  const context = pollContext('manager', 3);
+  for (let poll = 0; poll < 4; poll += 1) await context.refresh(false);
+  assert.deepEqual(context.calls, ['Overview', 'Snapshot', 'Overview', 'Overview', 'Overview']);
+  assert.equal(context.catalogueTests.length, 3);
+  assert.equal(context.snapshot.tests, context.catalogueTests);
+
+  // A widget that returns to the manager asks for the list it skipped.
+  const widget = pollContext('compact', 3);
+  await widget.refresh(false);
+  widget.mode = 'manager';
+  await widget.refresh(true);
+  assert.deepEqual(widget.calls, ['Overview', 'Overview', 'Snapshot']);
+  assert.equal(widget.catalogueTests.length, 3);
+});
+
+test('an empty project polls the Overview only', async () => {
+  const context = pollContext('manager', 0);
+  for (let poll = 0; poll < 3; poll += 1) await context.refresh(false);
+  assert.deepEqual(context.calls, ['Overview', 'TestStatuses', 'Overview', 'Overview']);
+});
+
 test('an answer for a project that has since been switched away from is dropped', async () => {
   const context = catalogueContext();
   context.catalogueTests = [{ id: 'a', lastStatus: 'unknown' }];

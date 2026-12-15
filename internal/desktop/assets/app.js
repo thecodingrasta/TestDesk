@@ -1689,16 +1689,17 @@ async function refresh(includeTests = false) {
     }
     if (mode === 'manager' && includeTests) void refreshStartup(generation, startupState);
     void refreshActiveProjects(generation);
-    // Poll without the test list once it is held. The list is brought up to date
-    // from the recorded results when they change, never refetched whole each second.
-    const holdsCatalogue = !shouldFetchTests && catalogueTests.length > 0;
-    const nextSnapshot = await (holdsCatalogue ? call('Overview') : call('Snapshot', { limit: 0 }));
+    // Every poll is the lean Overview. Only the manager shows the test list, so only
+    // the manager fetches it, and only when the count shows the held list is stale.
+    // The widget, setup and settings views never ask for it: a large catalogue sent
+    // across the bridge every poll and never kept grows the WebView by gigabytes.
+    const nextSnapshot = await call('Overview');
     if (generation !== projectSwitchGeneration) return;
-    if (holdsCatalogue) {
+    if (includeTests || mode === 'manager') {
       await syncCatalogue(nextSnapshot, generation);
       if (generation !== projectSwitchGeneration) return;
-      nextSnapshot.tests = catalogueTests;
     }
+    nextSnapshot.tests = catalogueTests;
     acceptSnapshot(nextSnapshot);
     renderCompactProjects();
     renderPlayer();
