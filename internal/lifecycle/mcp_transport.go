@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strings"
 	"time"
 )
 
@@ -44,7 +45,7 @@ func OpenMCP(ctx context.Context) (net.Conn, error) {
 	}
 	response, err := bufio.NewReader(conn).ReadSlice('\n')
 	if err != nil || string(response) != "ready\n" {
-		return connectionError(errors.New("TestDesk desktop does not have an MCP session handler ready"))
+		return connectionError(notReadyError(string(response)))
 	}
 	if err := conn.SetDeadline(time.Time{}); err != nil {
 		return connectionError(err)
@@ -53,4 +54,15 @@ func OpenMCP(ctx context.Context) (net.Conn, error) {
 		return connectionError(err)
 	}
 	return conn, nil
+}
+
+// notReadyError carries the startup stage a starting desktop reports, such as
+// "loading the window", so a start that runs out of time says where it stopped.
+func notReadyError(response string) error {
+	const message = "TestDesk desktop does not have an MCP session handler ready"
+	stage, found := strings.CutPrefix(strings.TrimSpace(response), "unavailable: ")
+	if !found || stage == "" {
+		return errors.New(message)
+	}
+	return fmt.Errorf("%s (startup stage: %s)", message, stage)
 }

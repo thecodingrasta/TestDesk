@@ -249,6 +249,9 @@ func Run(projectRoot string, automatic ...bool) error {
 		return err
 	}
 	defer owner.Close()
+	// An agent that connects before MCP is ready is told which of these steps the
+	// desktop is on, so a slow or stalled start names where it stopped.
+	owner.SetStartupStage("creating the window and its WebView")
 	initialRoot, err := resolveInitialProject(projectRoot)
 	if err != nil {
 		return err
@@ -319,10 +322,12 @@ func Run(projectRoot string, automatic ...bool) error {
 		},
 		AssetServer: &assetserver.Options{Assets: assetRoot},
 		OnStartup: func(ctx context.Context) {
+			owner.SetStartupStage("loading the window page")
 			app.ctx = ctx
 			app.openSplash()
 		},
 		OnDomReady: func(ctx context.Context) {
+			owner.SetStartupStage("starting the tray icon")
 			app.ctx = ctx
 			app.startTrayOnce()
 			app.mu.RLock()
@@ -342,6 +347,7 @@ func Run(projectRoot string, automatic ...bool) error {
 					timer.Stop()
 				}
 				if startup != nil {
+					owner.SetStartupStage("waiting for the starting agent to confirm the handover")
 					if err := startup.Ready(); err != nil {
 						return
 					}

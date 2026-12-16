@@ -75,3 +75,31 @@ func TestOpenMCPLocalSocket(t *testing.T) {
 		t.Fatalf("socket response %q, %v", line, err)
 	}
 }
+
+// A desktop that is still starting names its step, and a client that gives up reports it.
+// Without a stage the reply stays "unavailable", which older clients already understand.
+func TestOpenMCPReportsTheStartupStageUntilTheHandlerIsReady(t *testing.T) {
+	t.Setenv("TESTDESK_CONFIG_HOME", t.TempDir())
+	owner, err := Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	if _, err := OpenMCP(ctx); err == nil || err.Error() != "TestDesk desktop does not have an MCP session handler ready" {
+		t.Fatalf("without a stage: %v", err)
+	}
+	owner.SetStartupStage("loading the window page\nsecond line")
+	_, err = OpenMCP(ctx)
+	if err == nil || err.Error() != "TestDesk desktop does not have an MCP session handler ready (startup stage: loading the window page second line)" {
+		t.Fatalf("with a stage: %v", err)
+	}
+	owner.SetMCPHandler(func(input io.Reader, output io.Writer) { _, _ = io.Copy(output, input) })
+	conn, err := OpenMCP(ctx)
+	if err != nil {
+		t.Fatalf("once the handler is ready: %v", err)
+	}
+	_ = conn.Close()
+}

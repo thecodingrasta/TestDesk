@@ -39,6 +39,7 @@ type Owner struct {
 	mu         sync.Mutex
 	clients    map[net.Conn]struct{}
 	mcpHandler func(io.Reader, io.Writer)
+	stage      string
 	ownerLock  *os.File
 }
 
@@ -47,6 +48,14 @@ func (o *Owner) SetMCPHandler(handler func(io.Reader, io.Writer)) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.mcpHandler = handler
+}
+
+// SetStartupStage names the step the desktop is on until its MCP handler is installed.
+// A client that connects early is told the stage, so a slow or stalled start says where it is.
+func (o *Owner) SetStartupStage(stage string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.stage = strings.TrimSpace(strings.ReplaceAll(stage, "\n", " "))
 }
 
 func Start() (*Owner, error) {
@@ -197,13 +206,18 @@ func (o *Owner) authorise(conn net.Conn) {
 	if readErr == nil && string(mode) == "mcp-v1\n" {
 		o.mu.Lock()
 		handler := o.mcpHandler
+		stage := o.stage
 		o.mu.Unlock()
 		if handler != nil {
 			if _, err := io.WriteString(conn, "ready\n"); err == nil {
 				handler(reader, conn)
 			}
 		} else {
-			_, _ = io.WriteString(conn, "unavailable\n")
+			reply := "unavailable\n"
+			if stage != "" {
+				reply = "unavailable: " + stage + "\n"
+			}
+			_, _ = io.WriteString(conn, reply)
 		}
 	}
 	o.mu.Lock()

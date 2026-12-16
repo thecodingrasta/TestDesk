@@ -90,6 +90,12 @@ func Serve(ctx context.Context, input io.Reader, output io.Writer, project, desk
 	return err
 }
 
+// desktopStartupBudget is how long the CLI waits for a desktop it launched to offer MCP.
+// A first start creates the WebView profile, and on a busy or freshly provisioned
+// machine (a CI runner, or a new download being scanned) that has taken over 30 s.
+// The packaged-desktop smoke checks allow 45 s for the same readiness.
+const desktopStartupBudget = 60 * time.Second
+
 func connectOrStart(ctx context.Context, executable, project string) (net.Conn, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -108,7 +114,7 @@ func connectOrStart(ctx context.Context, executable, project string) (net.Conn, 
 	if strings.TrimSpace(executable) == "" {
 		return nil, fmt.Errorf("TestDesk desktop is unavailable; set TESTDESK_DESKTOP_EXECUTABLE to its executable: %w", firstErr)
 	}
-	startupCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	startupCtx, cancel := context.WithTimeout(ctx, desktopStartupBudget)
 	defer cancel()
 	lastErr := firstErr
 	retryDelay := 200 * time.Millisecond

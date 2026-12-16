@@ -160,6 +160,16 @@ func TestCancellationIsScopedToConnection(t *testing.T) {
 	case <-time.After(4 * time.Second):
 		t.Fatal("own cancellation did not reach provider")
 	}
+	// The cancelled discovery still records its outcome in the project folder after the
+	// provider returns. Serve does not wait for it, so the test does: discoveries take turns,
+	// and the next one starts only after the cancelled one has finished writing. Without this
+	// wait, a slow runner removes the temporary folder while that write is in progress.
+	waitCtx, waitCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer waitCancel()
+	cases, err := m.Discover(waitCtx)
+	if err != nil || len(cases) != 1 || cases[0].FullName != "new.case" {
+		t.Fatalf("discovery after the cancelled one: %+v %v", cases, err)
+	}
 }
 
 type immediateDiscovery struct{}

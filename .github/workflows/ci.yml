@@ -173,13 +173,13 @@ jobs:
           java -version
           mvn --version
           gradle --version
+          npm install --global npm@11.6.2 --ignore-scripts --no-fund
+          python scripts/prepare_provider_tests.py --root "$RUNNER_TEMP/testdesk-providers"
+          echo "$RUNNER_TEMP/testdesk-providers/node/node_modules/.bin" >> "$GITHUB_PATH"
       - name: Download the Java corpus dependencies
         if: runner.os != 'Windows'
         shell: bash
         run: bash scripts/warm_java_fixtures.sh
-          npm install --global npm@11.6.2 --ignore-scripts --no-fund
-          python scripts/prepare_provider_tests.py --root "$RUNNER_TEMP/testdesk-providers"
-          echo "$RUNNER_TEMP/testdesk-providers/node/node_modules/.bin" >> "$GITHUB_PATH"
       - name: Exercise real providers and result evidence
         shell: bash
         run: |

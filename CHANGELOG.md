@@ -2,6 +2,15 @@
 
 This file records user-visible changes and release-process changes. Release steps are in [docs/RELEASING.md](docs/RELEASING.md).
 
+## 1.5c
+
+Fixes for the 1.5b CI run. The release version is `1.5c`, which plugin manifests and the Windows and macOS bundles carry as `1.5.3`.
+
+- **The real-provider job prepares its fixtures again.** 1.5b added the Java download step with a one-line `run:` in the middle of the fixture step, so YAML folded the fixture commands into the download command as extra arguments. They never ran: no NuGet packages were restored and no Node fixture was installed, and every .NET, Jest and Vitest real-provider test failed on all four runners (NU1301, "path not found"). The commands are back in the fixture step. `scripts/check_repository.py` now rejects a one-line `run:` that indented lines continue, which actionlint accepts.
+- **The provider fixture lockfile takes the patched semver.** `npm audit` in the fixture step would have failed on GHSA-rfgr-cjwv-66j6 (semver ReDoS). The lockfile now resolves semver 7.8.6 and 6.3.2, inside the ranges Jest already asks for.
+- **The CLI waits up to 60 s for a desktop it starts, and a slow start says where it is.** The Windows package check started the desktop from the CLI on a fresh runner and gave up at 30 s, while the WebView was still starting for the first time. The packaged-desktop checks already allowed 45 s for the same readiness. A starting desktop now tells an early client which step it is on (creating the window, loading the page, starting the tray icon, or waiting for the starting agent), and the CLI's error includes that step.
+- **A cancellation test waits for the cancelled discovery to finish.** `TestCancellationIsScopedToConnection` failed on macOS because the cancelled discovery was still writing its outcome into the temporary folder while the test removed it.
+
 ## 1.5b
 
 Fixes for the second full CI run of the 1.50.0 work. The release version is `1.5b`, which plugin manifests and the Windows and macOS bundles carry as `1.5.2`.

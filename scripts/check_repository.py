@@ -28,6 +28,32 @@ def heading_slugs(markdown_path):
     return slugs
 
 
+PLAIN_RUN = re.compile(r'^(\s*)(- )?run:[ \t]+(?![|>])\S')
+
+
+def folded_run_lines(text):
+    """Returns the line numbers of one-line `run:` values that more-indented lines continue.
+
+    YAML folds those lines into the same command, so `run: a` followed by `  b` runs `a b`.
+    The workflow stays valid and actionlint accepts it, but the continued commands never run.
+    """
+    lines = text.splitlines()
+    found = []
+    for index, line in enumerate(lines):
+        match = PLAIN_RUN.match(line)
+        if not match:
+            continue
+        key_indent = len(match[1]) + (2 if match[2] else 0)
+        for following in lines[index + 1:]:
+            stripped = following.strip()
+            if not stripped or stripped.startswith('#'):
+                continue
+            if len(following) - len(following.lstrip()) > key_indent:
+                found.append(index + 1)
+            break
+    return found
+
+
 def main():
     tracked = git_paths('ls-files', '--cached')
     candidates = tracked | git_paths('ls-files', '--others', '--exclude-standard')
@@ -40,6 +66,10 @@ def main():
     for name in sorted(candidates):
         path = ROOT / name
         if not path.is_file() or blocked.search(name):
+            continue
+        if name.startswith('.github/') and path.suffix.lower() in {'.yml', '.yaml'}:
+            for line in folded_run_lines(path.read_text(encoding='utf-8-sig')):
+                errors.append(f'{name}:{line}: a one-line run: is continued by the lines below it, so they never run as commands; use run: |')
             continue
         if path.suffix.lower() not in {'.md', '.mdc'}:
             continue
