@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	github.com/getlantern/systray v1.2.2
-	github.com/wailsapp/wails/v2 v2.17.1
+	github.com/wailsapp/wails/v2 v2.17.2
 	golang.org/x/sys v0.51.0
 )
 
