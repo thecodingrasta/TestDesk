@@ -62,7 +62,7 @@ jobs:
         if: steps.scope.outputs.enabled == 'true' && matrix.language == 'go'
         timeout-minutes: 10
         run: bash scripts/install_linux_deps.sh
-      - uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         if: steps.scope.outputs.enabled == 'true'
         with:
           languages: ${{ matrix.language }}
@@ -70,7 +70,7 @@ jobs:
       - name: Build production Go code
         if: steps.scope.outputs.enabled == 'true' && matrix.language == 'go'
         run: go build -tags production,webkit2_41 ./...
-      - uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         if: steps.scope.outputs.enabled == 'true'
         with:
           category: /language:${{ matrix.language }}
